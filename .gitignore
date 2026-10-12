@@ -1,7 +1,31 @@
+# Virtual environments
 venv/
+.venv/
+env/
+.env
+
+# Python & Cache
 __pycache__/
 *.pyc
-.DS_Store
-.ipynb_checkpoints/
+*.pyo
+*.pyd
 *.egg-info/
+dist/
+build/
+
+# Jupyter & VS Code
+.ipynb_checkpoints/
+.vscode/
+
+# SO
+.DS_Store
+Thumbs.db
+
+# Results & Data
+*.csv
+*.parquet
+*.xlsx
+*.zip
+data/
+datasets/
 results/
