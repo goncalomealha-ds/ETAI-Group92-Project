@@ -1,0 +1,189 @@
+data:
+  train_path: "data/train.csv"
+  test_path: "data/test.csv"
+  clientes_path: "data/clientes.csv"
+  customer_cols:
+    - "customer_id"
+    - "customer_since_year"
+    - "commercial_region"
+
+preparation:
+  target_classification: "repeat_purchase_90d"
+  target_regression: "spend_next_90d"
+  id_column: "ID"
+  customer_id_column: "customer_id"
+  date_column: "purchase_date"
+  current_spend_column: "Total a Pagar"
+  tenure_column: "customer_tenure_days"
+  
+  drop_columns:
+    - "random_noise"
+    - "commercial_zone"
+    - "warehouse"
+
+
+  sentinel_masking:
+    billion_scale_cols:
+      - "spend_365d"
+      - "prior_mean_purchase_value"
+    negative_interval_cols:
+      - "days_since_previous_purchase"
+      - "prior_mean_gap_days"
+
+  categorical_modes:
+    commercial_region: "Region RG17: We Will See Later"
+    transport_method: "Maybe Tomorrow Delivery 72"
+    payment_type: "Maybe Tomorrow Payment 7"
+    salesperson: "VLOOKUP Master 1"
+
+  rare_frequency_thresholds:
+    transport_method: 20
+    commercial_region: 20
+
+  fixed_rare_categories:
+    payment_type:
+      - "Maybe Tomorrow Payment 3"
+      - "Maybe Tomorrow Payment 4"
+      - "Maybe Tomorrow Payment 11"
+    salesperson:
+      - "VLOOKUP Master 5"
+      - "VLOOKUP Master 8"
+
+  winsorize_features:
+    - "Total a Pagar"
+    - "Total Bruto"
+    - "Total Liquido"
+    - "Total Desc_ Linha"
+    - "Custo"
+    - "prior_total_spend"
+    - "prior_max_purchase_value"
+    - "spend_30d"
+    - "spend_90d"
+    - "spend_180d"
+    - "spend_365d"
+
+  tolerance: 0.01
+  billion_threshold: 100000000.0  # 1e8
+  upper_quantile: 0.99
+  ghost_null_threshold: 24
+
+
+preprocessing:
+  encoder: "onehot"              # Options: "onehot", "ordinal"
+  scaler: "robust"               # Options: "robust", "standard", "minmax", "none"
+  random_state: 42
+
+  numeric_features:
+    - "Total a Pagar"
+    - "Total Bruto"
+    - "Total Liquido"
+    - "Total Imp_"
+    - "Total Portes"
+    - "Total Desc_ Global"
+    - "Total Desc_ Linha"
+    - "Custo"
+    - "N_ Detalhes"
+    - "invoice_count_current_purchase"
+    - "days_since_previous_purchase"
+    - "customer_tenure_days"
+    - "prior_purchase_count"
+    - "prior_total_spend"
+    - "prior_mean_purchase_value"
+    - "prior_std_purchase_value"
+    - "prior_min_purchase_value"
+    - "prior_max_purchase_value"
+    - "prior_mean_gap_days"
+    - "prior_std_gap_days"
+    - "purchase_count_30d"
+    - "spend_30d"
+    - "purchase_count_90d"
+    - "spend_90d"
+    - "purchase_count_180d"
+    - "spend_180d"
+    - "purchase_count_365d"
+    - "spend_365d"
+    - "customer_since_year"
+    - "purchase_frequency_per_year"
+    - "spend_velocity_90d"
+    - "is_cold_start_customer"
+    - "is_single_purchase_customer"
+
+  categorical_features:
+    - "payment_type"
+    - "salesperson"
+    - "transport_method"
+    - "document_series"
+    - "commercial_region"
+    - "customer_maturity_stage"
+
+
+  imputation:
+    strategy: "constant"  # "passthrough" for models that accept missings
+    fill_value: -1
+
+# Cross-validation configuration
+cross_validation:
+  strategy: "timeseries" # Options: "timeseries", "kfold", etc.
+  n_splits: 5
+
+regression:
+  type: "hist_gradient_boosting"  # Options: hist_gradient_boosting, gradient_boosting, xgboost, random_forest, adaboost, decision_tree, dummy, logistic_regression
+  params:
+    random_state: 42
+    
+
+feature_selection:
+  enabled: true
+  min_votes: 2
+  random_state: 42
+
+
+
+tuning:
+  enabled: true
+  n_trials: 30
+  n_splits: 5                                       # folds that score each candidate
+  n_jobs: -1
+  random_state: 42                                  # seeds the sampler and those folds
+  # Keys are Pipeline parameter names. Types: int / float (low, high, log) or categorical (choices).
+  # Ensembles take minutes per run: use a small n_trials while testing.
+  search_spaces:
+    decision_tree:
+      model__max_depth: {type: int, low: 1, high: 20}
+      model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
+      model__criterion: {type: categorical, choices: ["gini", "entropy"]}
+    random_forest:
+      model__max_depth: {type: int, low: 2, high: 30}
+      model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
+      model__max_features: {type: categorical, choices: ["sqrt", 0.5, 1.0]}
+    oblique_random_forest:
+      model__estimator__tree__max_depth: {type: int, low: 2, high: 30}
+      model__estimator__tree__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
+      model__estimator__project__n_components: {type: int, low: 3, high: 10}   # <= number of features
+    adaboost:
+      model__estimator__max_depth: {type: int, low: 1, high: 8}
+      model__n_estimators: {type: int, low: 25, high: 400, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 1.0, log: true}
+    gradient_boosting:
+      model__n_estimators: {type: int, low: 25, high: 500, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 0.5, log: true}
+      model__max_depth: {type: int, low: 1, high: 6}
+      model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
+      model__subsample: {type: float, low: 0.5, high: 1.0}
+    hist_gradient_boosting:
+      model__max_iter: {type: int, low: 25, high: 500, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 0.5, log: true}
+      model__max_leaf_nodes: {type: int, low: 2, high: 63, log: true}
+      model__min_samples_leaf: {type: int, low: 5, high: 200, log: true}
+      model__l2_regularization: {type: float, low: 0.000001, high: 10.0, log: true}
+    xgboost:
+      model__n_estimators: {type: int, low: 50, high: 600, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 0.3, log: true}
+      model__max_depth: {type: int, low: 1, high: 8}
+      model__min_child_weight: {type: float, low: 1.0, high: 50.0, log: true}
+      model__subsample: {type: float, low: 0.5, high: 1.0}
+      model__colsample_bytree: {type: float, low: 0.5, high: 1.0}
+      model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
+      model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
+      model__gamma: {type: float, low: 0.0, high: 5.0}
+
