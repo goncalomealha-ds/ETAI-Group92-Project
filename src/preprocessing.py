@@ -67,7 +67,7 @@ def add_consistency_flags(df, checks):
         out[f"{chk['name']}_flag"] = cond.fillna(False).astype(int)
     return out
 
-def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
+def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, drop_rows: bool = True) -> pd.DataFrame:
     """
     Applies the cleaning rules in `diagnostics_config`: placeholder tokens and domain-rule
     violations become NaN, category spellings are canonicalized and redundant columns are
@@ -87,9 +87,13 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
                                 diagnostics_config.get("sentinel_columns"))
     out = fix_signs(out, diagnostics_config.get("sign_corrections", {}))
     flag_invalid_values(out, diagnostics_config.get("validity_rules", {}))
+
     #out = add_consistency_flags(out, diagnostics_config.get("consistency_checks", []))
-    out = drop_empty_rows(out, diagnostics_config.get("drop_empty_rows_threshold", 0.5))
-    
+    if drop_rows:
+        out = drop_empty_rows(
+            out,
+            diagnostics_config.get("drop_empty_rows_threshold", 0.5)
+        )
     columns_to_drop = [c for c in diagnostics_config.get("redundant_columns", []) if c in out.columns]
     print(len(df), len(out))
     return out.drop(columns=columns_to_drop)

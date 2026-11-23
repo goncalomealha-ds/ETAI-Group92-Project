@@ -4,6 +4,7 @@
 data:
   train_path: "data/train.csv"
   customers_path: "data/clientes.csv"
+  new_path: "data/test.csv"
   join_key: "customer_id"
   customer_columns: ["customer_id", "customer_since_year", "commercial_region", "island", "address"]
   target: "repeat_purchase_90d"
@@ -21,7 +22,8 @@ test_set:
   random_state: 42
 
 cv:
-  n_splits: 2
+  n_splits: 5
+  strategy: "grouped"
   grouped: true                        # StratifiedGroupKFold
   shuffle: true
   random_state: 42
@@ -30,7 +32,7 @@ cv:
   #n_jobs: 1
 
 diagnostics:
-  id_column: "id"
+  id_column: "ID"
   sentinel_values: [1000000000]
   sentinel_columns: ["prior_mean_purchase_value", "spend_365d"]
   drop_empty_rows_threshold: 0.5
@@ -94,7 +96,7 @@ preprocessing:
     categorical_strategy: "most_frequent"   # applies to sex, age_cat, c_charge_degree
 
 model:
-  type: "hist_gradient_boosting"     # dummy | logistic_regression | decision_tree | random_forest | oblique_random_forest | adaboost | gradient_boosting | hist_gradient_boosting | xgboost
+  type: "gradient_boosting"     # dummy | logistic_regression | decision_tree | random_forest | oblique_random_forest | adaboost | gradient_boosting | hist_gradient_boosting | xgboost
   params:
      random_state: 42
     # n_jobs: -1
@@ -112,7 +114,7 @@ output:
   scoreboard: "results/runs.csv"
 
 feature_selection:
-  enabled: true
+  enabled: false
   min_votes: 2                                      # 1 (keep almost all) .. 3 (keep only unanimous)
   random_state: 42
   search_space:                                     # tuned together with the model when tuning is on
@@ -120,9 +122,9 @@ feature_selection:
 
 tuning:
   enabled: true
-  n_trials: 30
-  n_splits: 5                                       # folds that score each candidate
-  random_state: 42                                  # seeds the sampler and those folds
+  n_trials: 60
+  n_splits: 5
+  random_state: 42                               # seeds the sampler and those folds
   # Keys are Pipeline parameter names. Types: int / float (low, high, log) or categorical (choices).
   # Ensembles take minutes per run: use a small n_trials while testing.
   search_spaces:
@@ -155,12 +157,12 @@ tuning:
       model__min_samples_leaf: {type: int, low: 5, high: 200, log: true}
       model__l2_regularization: {type: float, low: 0.000001, high: 10.0, log: true}
     xgboost:
-      model__n_estimators: {type: int, low: 50, high: 600, log: true}
-      model__learning_rate: {type: float, low: 0.01, high: 0.3, log: true}
-      model__max_depth: {type: int, low: 1, high: 8}
-      model__min_child_weight: {type: float, low: 1.0, high: 50.0, log: true}
-      model__subsample: {type: float, low: 0.5, high: 1.0}
-      model__colsample_bytree: {type: float, low: 0.5, high: 1.0}
-      model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
-      model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
+      model__n_estimators: {type: int, low: 150, high: 800}
+      model__learning_rate: {type: float, low: 0.01, high: 0.15, log: true}
+      model__max_depth: {type: int, low: 2, high: 6}
+      model__min_child_weight: {type: float, low: 1.0, high: 30.0, log: true}
+      model__subsample: {type: float, low: 0.6, high: 1.0}
+      model__colsample_bytree: {type: float, low: 0.6, high: 1.0}
+      model__reg_lambda: {type: float, low: 0.1, high: 20.0, log: true}
+      model__reg_alpha: {type: float, low: 0.001, high: 5.0, log: true}
       model__gamma: {type: float, low: 0.0, high: 5.0}

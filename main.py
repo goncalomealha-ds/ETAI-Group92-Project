@@ -6,7 +6,7 @@ import shutil
 import tempfile
 import pandas as pd
 from pathlib import Path
-
+from sklearn.metrics import f1_score
 from src.data import load_data, load_and_join
 from src.classification import build_model, build_pipeline
 from src.evaluate import evaluate, fairness_report, oof_classification_report, cross_validate_pipeline, cv_report, build_scorers, corrected_paired_test
@@ -174,28 +174,101 @@ def main(config_path: str = "config.yaml"):
         print(f"  {name:<18s} {final_scores[name].mean():.3f} ± {final_scores[name].std(ddof=1):.3f}")
     report += "\n\n" + oof_classification_report(y_dev, oof_proba)
     #report += "\n" + fairness_report(y_dev, oof_proba, extras_dev, sensitive_attr=config["data"]["sensitive_attr"])
+    # Find the best classification threshold using OOF predictions
+    thresholds = np.arange(0.20, 0.81, 0.01)
 
-    pipeline.fit(X_dev, y_dev)
-    new_path = config["data"].get("new_path")
-    if new_path:
-        df_new_raw = load_data(new_path)
-        df_new = clean_dataset(df_new_raw, config["diagnostics"])   # no drop_duplicate_rows
-        ids = df_new[config["diagnostics"]["id_column"]].values
+    # Ensure all OOF predictions are available
+    valid_mask = np.isfinite(oof_proba)
 
-        X_new, _, _ = split_features_target(df_new, config["data"], mnar_sources)
-        X_new = X_new.reindex(columns=X_dev.columns)
+    if not valid_mask.all():
+        raise ValueError("Some OOF predictions are missing")
 
-        proba = pipeline.predict_proba(X_new)[:, 1]
-        pred = (proba >= 0.5).astype(int)
+    y_oof = np.asarray(y_dev)[valid_mask]
+    proba_oof = np.asarray(oof_proba)[valid_mask]
 
-        assert len(proba) == len(df_new_raw), "rows out must equal rows in"
+    f1_scores = [
+        f1_score(y_oof, (proba_oof >= threshold).astype(int))
+        for threshold in thresholds
+    ]
 
-        out = pd.DataFrame({"id": ids, "probability": proba, "prediction": pred})
-        out_path = config.get("output", {}).get("predictions", "results/predictions.csv")
-        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-        out.to_csv(out_path, index=False)
-        print(f"Predictions for {len(out)} people saved to {out_path}")
-    refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
+    best_idx = int(np.argmax(f1_scores))
+    best_threshold = float(thresholds[best_idx])
+
+    print(f"Best threshold: {best_threshold:.2f}")
+    print(f"Best OOF F1: {f1_scores[best_idx]:.4f}")
+
+    # Save threshold results in the experiment report
+    report += (
+        f"\nBest threshold: {best_threshold:.2f}"
+        f"\nBest OOF F1: {f1_scores[best_idx]:.4f}\n"
+    )
+    # train final model
+    # Train the final model using all labeled data
+    # Train the final model on all labeled data
+    refit = (
+        f"Final model: {model_type} refit on "
+        f"all {len(X)} labeled rows."
+    )
+    # Load the Kaggle test dataset
+    test_path = config["data"]["new_path"]
+    df_test = load_data(test_path)
+
+    # Preserve the original IDs
+    ids = df_test["ID"].copy()
+
+    # Join customer information if required
+    customers = load_data(config["data"]["customers_path"])
+
+    df_test = df_test.merge(
+        customers[config["data"]["customer_columns"]],
+        on=config["data"]["join_key"],
+        how="left",
+        validate="many_to_one"
+    )
+
+    # Clean the test data
+    df_test = clean_dataset(
+        df_test,
+        config["diagnostics"],
+        drop_rows=False
+    )
+
+    # Prepare test features
+    # The feature extraction function must support unlabeled data
+    X_test_kaggle, _ = split_features_target(
+        df_test,
+        config["data"],
+        mnar_sources
+    )
+
+    X_test_kaggle = X_test_kaggle.reindex(columns=X.columns)
+    pipeline.fit(X, y)
+    # Generate binary predictions for the F1 competition
+    # Generate positive-class probabilities
+    probabilities = pipeline.predict_proba(X_test_kaggle)[:, 1]
+
+    # Apply the threshold selected on development data
+    predictions = (probabilities >= best_threshold).astype(int)
+    # Create the submission file
+    submission = pd.DataFrame({
+        "ID": ids.to_numpy(),
+        "repeat_purchase_90d": predictions
+    })
+
+    # Save the CSV
+    output_path = Path("results/submission.csv")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    submission.to_csv(output_path, index=False)
+
+    print("Kaggle submission saved:", output_path.resolve())
+    print(submission.head())
+
+    # Describe the final model training
+    refit = (
+        f"Final model: {model_type} refit on "
+        f"all {len(X)} labeled rows."
+    )
     if selection_enabled:
         all_features = pipeline.named_steps["prep"].get_feature_names_out()
         kept = pipeline.named_steps["select"].get_feature_names_out(all_features)
