@@ -1,5 +1,3 @@
-<<<<<<< Updated upstream
-=======
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
@@ -266,4 +264,3 @@ def split_dev_test(X, y, groups, test_size, random_state):
     return (X.iloc[dev_idx], X.iloc[test_idx], y.iloc[dev_idx], y.iloc[test_idx],
             groups.iloc[dev_idx], groups.iloc[test_idx])
 '''
->>>>>>> Stashed changes
