@@ -1,5 +1,3 @@
-<<<<<<< Updated upstream
-=======
 # Baseline pipeline configuration.
 # Nothing here is hardcoded in the source files below -- everything tunable lives in this one place.
 
@@ -14,22 +12,22 @@ data:
   drop_columns: ["ID", "random_noise", "address", "commercial_zone", "warehouse", "spend_next_90d"]
   # spend_next_90d is the regression target (it describes the future): never a classification feature
 split:
-  strategy: "temporal"
-  date_column: "purchase_date"
   test_size: 0.2
-  target_horizon_days: 90                     # GroupShuffleSplit on customer_id
+  random_state: 42
+  grouped: true                        # GroupShuffleSplit on customer_id
 
 test_set:
   size: 0.2
   random_state: 42
 
 cv:
-  strategy: "temporal"
   n_splits: 2
-  target_horizon_days: 90
+  grouped: true                        # StratifiedGroupKFold
+  shuffle: true
+  random_state: 42
   metrics: ["accuracy", "balanced_accuracy", "precision", "recall", "f1", "fbeta_2", "roc_auc", "average_precision"]
   selection_metric: "f1"
-  n_jobs: 1
+  #n_jobs: 1
 
 diagnostics:
   id_column: "id"
@@ -64,75 +62,49 @@ outliers:
     spend_365d:                {lower_q: 0.0, upper_q: 0.99}
     prior_mean_purchase_value: {lower_q: 0.0, upper_q: 0.99}
 
->>>>>>> Stashed changes
 preprocessing:
-  # Data preparation of raw train.csv/test.csv, matching notebook 02.
-  customer_columns: [customer_id, customer_since_year, commercial_region]
-  drop_columns: [random_noise, commercial_zone, warehouse]
-  ghost_missing_threshold: 24
-  sentinel_threshold: 100000000.0
-  sentinel_columns: [spend_365d, prior_mean_purchase_value]
-  negative_spend_tolerance: 1.0
-  winsorization:
-    upper_quantile: 0.99
-    columns:
-      - Total a Pagar
-      - Total Bruto
-      - Total Liquido
-      - Total Desc_ Linha
-      - Custo
-      - prior_total_spend
-      - prior_max_purchase_value
-      - spend_30d
-      - spend_90d
-      - spend_180d
-      - spend_365d
-      - spend_last_90d
-  rare_categories:
-    min_counts: {transport_method: 20, commercial_region: 20}
-    explicit_values:
-      payment_type: [Maybe Tomorrow Payment 3, Maybe Tomorrow Payment 4, Maybe Tomorrow Payment 11]
-      salesperson: [VLOOKUP Master 5, VLOOKUP Master 8]
-  categorical_defaults:
-    commercial_region: "Region RG17: We Will See Later"
-    transport_method: "Maybe Tomorrow Delivery 72"
-    payment_type: "Maybe Tomorrow Payment 7"
-    salesperson: "VLOOKUP Master 1"
-  target:
-    repair_missing: true
-    remove_repeat_zero_spend: true
-    cap_training_spend: true  # Never cap or repair test labels.
-  feature_engineering: true
+  # options: "onehot" | "ordinal" | "count" | "target"
+  encoder: "target"      # compact (1 column per feature) and informative; sklearn's version cross-fits, so no leak
+  encoder_target_type: "binary"
+  # options: "none" | "standard" | "minmax" | "robust"
+  scaler: "robust"       # median/IQR: the few extreme counts (e.g. priors_count) don't set the scale for everyone
+  numeric_features: ['Total a Pagar', 'Total Bruto', 'Total Liquido', 'Total Imp_',
+       'Total Portes', 'Total Desc_ Global', 'Total Desc_ Linha', 'Custo',
+       'N_ Detalhes', 'invoice_count_current_purchase',
+       'days_since_previous_purchase', 'customer_tenure_days',
+       'prior_purchase_count', 'prior_total_spend',
+       'prior_mean_purchase_value', 'prior_std_purchase_value',
+       'prior_min_purchase_value', 'prior_max_purchase_value',
+       'prior_mean_gap_days', 'prior_std_gap_days', 'purchase_count_30d',
+       'spend_30d', 'purchase_count_90d', 'spend_90d', 'purchase_count_180d',
+       'spend_180d', 'purchase_count_365d', 'spend_365d']
+  categorical_features: ['payment_type', 'salesperson', 'transport_method',
+       'document_series', 'commercial_region']
+  # MNAR-diagnosed columns (see diagnostics above / the EDA notebook's mechanism test) get an
+  # extra "_was_missing" flag alongside their imputed value, so the model can still see the
+  # pattern even though the fill itself is just a median/mode
+  grouping:                            # thresholds learned on train only
+    transport_method: {rare_min_rows: 20, segments: ["Free", "Paid", "Mixed", "Missing", "Other"]}
+    island:           {rare_min_rows: 50}
+  mnar_indicator_sources: ["prior_mean_purchase_value", "spend_365d", "payment_type", "transport_method"]
+  # seed for the target encoder's internal cross-fitting (week 4: sklearn's TargetEncoder)
+  random_state: 42
+  imputation:
+    numeric_strategy: "median"        # applies to age, juv_fel_count, juv_misd_count, juv_other_count, priors_count
+    categorical_strategy: "most_frequent"   # applies to sex, age_cat, c_charge_degree
 
-<<<<<<< Updated upstream
-classification:
-  type: "xgboost"   # dummy | logistic_regression | naive_bayes | decision_tree | random_forest | oblique_random_forest | adaboost | gradient_boosting | hist_gradient_boosting | xgboost
-  params:
-    {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
-  # Other models' params, to swap in. class_weight "balanced" weights each class by 1 / its frequency
-  # (GradientBoostingClassifier and GaussianNB have no class_weight; XGBoost's equivalent is
-  # scale_pos_weight = negatives / positives, about 1.2 here).
-  # logistic_regression:    {max_iter: 2000, class_weight: balanced}
-  # naive_bayes:            {}
-  # decision_tree:          {random_state: 42, class_weight: balanced}
-  # random_forest:          {n_estimators: 200, random_state: 42, n_jobs: -1, class_weight: balanced}
-=======
 model:
-  type: "gradient_boosting"     # dummy | logistic_regression | decision_tree | random_forest | oblique_random_forest | adaboost | gradient_boosting | hist_gradient_boosting | xgboost
+  type: "hist_gradient_boosting"     # dummy | logistic_regression | decision_tree | random_forest | oblique_random_forest | adaboost | gradient_boosting | hist_gradient_boosting | xgboost
   params:
      random_state: 42
-     # n_jobs: -1
+    # n_jobs: -1
   # Other models' params, to swap in:
   # decision_tree:          {random_state: 42}
   # logistic_regression:    {max_iter: 2000}
->>>>>>> Stashed changes
   # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
-  adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
+  # adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
+  # random forest:          {n_estimators: 200, random_state: 42, n_jobs: -1}
   # hist_gradient_boosting: {random_state: 42, class_weight: balanced}
-<<<<<<< Updated upstream
-  # gradient_boosting:      {random_state: 42}
-  # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -
-=======
   # xgboost:               {random_state: 42, n_jobs: -1}
 
 output:
@@ -148,7 +120,7 @@ feature_selection:
 
 tuning:
   enabled: true
-  n_trials: 60
+  n_trials: 30
   n_splits: 5                                       # folds that score each candidate
   random_state: 42                                  # seeds the sampler and those folds
   # Keys are Pipeline parameter names. Types: int / float (low, high, log) or categorical (choices).
@@ -192,4 +164,3 @@ tuning:
       model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
       model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
       model__gamma: {type: float, low: 0.0, high: 5.0}
->>>>>>> Stashed changes

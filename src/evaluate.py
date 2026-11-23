@@ -1,5 +1,4 @@
-<<<<<<< Updated upstream
-=======
+
 """Evaluation -- cross-validation"""
 import pandas as pd
 import numpy as np
@@ -7,36 +6,77 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from sklearn.model_selection import cross_validate
 from scipy import stats
 
-def cross_validate_pipeline(pipeline, X, y, cv, scorers: dict, selection_metric: str, n_jobs: int = 1):
+def cross_validate_pipeline(
+    pipeline,
+    X,
+    y,
+    cv,
+    scorers: dict,
+    selection_metric: str,
+    n_jobs: int = 1
+):
     """
-    Fits a fresh copy of `pipeline` (preprocessing included) on each fold's training part and
-    scores it on that fold's validation part, on every metric in `scorers`.
+    Performs cross-validation and returns fold scores
+    and out-of-fold probabilities.
+    """
 
-    Returns (fold_scores, oof_proba):
-      - fold_scores: one row per fold with the validation score of every metric, plus the
-        train score and train-validation gap of `selection_metric`;
-      - oof_proba: out-of-fold probability of the positive class for every row, from the
-        fold model that did not train on it. `cv` must be a partition (each row validated
-        exactly once).
-    """
-    scores = cross_validate(pipeline, X, y, cv=cv, scoring=scorers, return_train_score=True,
-                            return_estimator=True, return_indices=True, n_jobs=n_jobs)
-    n_splits = len(cv) if isinstance(cv, list) else cv.get_n_splits()
+    if pipeline is None:
+        raise ValueError("Pipeline não pode ser None")
+
+    # Usa os folds prontos ou gera novos folds
+    if isinstance(cv, list):
+        splits = cv
+    else:
+        splits = list(cv.split(X, y))
+
+    # Executa a validação cruzada
+    scores = cross_validate(
+        pipeline,
+        X,
+        y,
+        cv=splits,
+        scoring=scorers,
+        return_train_score=True,
+        return_estimator=True,
+        return_indices=True,
+        n_jobs=n_jobs
+    )
+
+    # Cria o DataFrame com as métricas
+    n_splits = len(splits)
 
     fold_scores = pd.DataFrame({
         "fold": range(1, n_splits + 1)
     })
-    fold_scores["train"] = scores[f"train_{selection_metric}"]
-    fold_scores["validation"] = scores[f"test_{selection_metric}"]
-    fold_scores["gap"] = fold_scores["train"] - fold_scores["validation"]
+
+    fold_scores["train"] = scores[
+        f"train_{selection_metric}"
+    ]
+
+    fold_scores["validation"] = scores[
+        f"test_{selection_metric}"
+    ]
+
+    fold_scores["gap"] = (
+        fold_scores["train"] -
+        fold_scores["validation"]
+    )
+
     for name in scorers:
         fold_scores[name] = scores[f"test_{name}"]
 
-    oof_proba = np.empty(len(X))
-    for model, val_idx in zip(scores["estimator"], scores["indices"]["test"]):
-        oof_proba[val_idx] = model.predict_proba(X.iloc[val_idx])[:, 1]
-    return fold_scores, oof_proba
+    # Probabilidades Out-of-Fold
+    oof_proba = np.full(len(X), np.nan)
 
+    for model, val_idx in zip(
+        scores["estimator"],
+        scores["indices"]["test"]
+    ):
+        oof_proba[val_idx] = model.predict_proba(
+            X.iloc[val_idx]
+        )[:, 1]
+
+    return fold_scores, oof_proba
 def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, title: str) -> str:
     """Per-fold table and the mean and std of every metric, as text."""
     lines = [
@@ -145,4 +185,3 @@ def corrected_paired_test(scores_a, scores_b, test_train_ratio: float) -> dict:
     p_value = float(2 * stats.t.sf(abs(t), df=k - 1))
     return {"mean_diff": float(diff.mean()), "wins": f"{int((diff > 0).sum())}/{k}", "t": t, "p_value": p_value}
 
->>>>>>> Stashed changes

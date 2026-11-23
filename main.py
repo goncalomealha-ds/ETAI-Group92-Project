@@ -1,5 +1,3 @@
-<<<<<<< Updated upstream
-=======
 import sys
 import yaml
 import optuna
@@ -95,7 +93,8 @@ def main(config_path: str = "config.yaml"):
           f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
 
-    cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")       
+    cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")
+    print("Colunas disponíveis:", X_dev.columns.tolist())
     pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir)  
     floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"})
     floor_scores, _ = cross_validate_pipeline(
@@ -254,4 +253,3 @@ def main(config_path: str = "config.yaml"):
 if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
     main(config_path)
->>>>>>> Stashed changes
