@@ -126,17 +126,38 @@ cross_validation:
   strategy: "timeseries" # Options: "timeseries", "kfold", etc.
   n_splits: 5
 
+# Classification Task Configuration
+classification:
+  model:
+    type: "xgboost"  # Options: logistic_regression, random_forest, xgboost, etc.
+    params:
+      random_state: 42
+      #max_iter: 1000
+  selection:
+    enabled: true
+    min_votes: 2
+
+# Regression Task Configuration
 regression:
-  type: "hist_gradient_boosting"  # Options: hist_gradient_boosting, gradient_boosting, xgboost, random_forest, adaboost, decision_tree, dummy, logistic_regression
-  params:
-    random_state: 42
+  model:
+    type: "xgboost"  # Options: hist_gradient_boosting, gradient_boosting, xgboost, etc.
+    params:
+      random_state: 42
+  selection:
+    enabled: true
+    min_votes: 2
     
 
-feature_selection:
-  enabled: true
-  min_votes: 2
-  random_state: 42
+#feature_selection:
+#  enabled: true
+#  min_votes: 2
+#  random_state: 42
 
+output:
+  clf_model_path: "models/clf_model.joblib"
+  reg_model_path: "models/reg_model.joblib"
+  submission_path: "results/sample_submission.csv"
+  regression_predictions_path: "results/regression_predictions.csv"
 
 
 tuning:
@@ -186,4 +207,9 @@ tuning:
       model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
       model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
       model__gamma: {type: float, low: 0.0, high: 5.0}
+    
+
+
+
+
 

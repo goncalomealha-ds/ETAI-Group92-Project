@@ -211,7 +211,7 @@ class DataPreparation:
 
     def handle_structural_historical_missings(self, df: pd.DataFrame) -> pd.DataFrame:
         """
-        Enforce strict mathematical boundaries on historical gaps and sample variances.
+        Enforce strict mathematical boundaries on historical gaps and sample variances/standard deviations.
         Undefined values are preserved as NaN by design for native tree partitioning.
         """
         df = df.copy()
@@ -302,21 +302,49 @@ class DataPreparation:
                 self.known_categories_[col] = [cat for cat in train_categories if cat not in all_rare]
 
     def transform_categoricals(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Apply rare category grouping, map unseen test categories to 'Other', and handle modal imputation."""
+        """Apply rare category grouping, map unseen categories to 'Other', and impute causally."""
         df = df.copy()
+        df[self.date_col] = pd.to_datetime(df[self.date_col])
+
+        sort_cols = [
+            c for c in [self.cust_id_col, self.date_col, self.id_col] if c in df.columns
+        ]
+        if sort_cols:
+            df = df.sort_values(by=sort_cols).reset_index(drop=True)
 
         # Map training rare categories and unseen test categories to 'Other'
         for col, known_cats in self.known_categories_.items():
             if col in df.columns:
-                df[col] = df[col].apply(lambda x: x if (pd.isna(x) or x in known_cats) else "Other")
+                df[col] = df[col].apply(
+                    lambda x: x if (pd.isna(x) or x in known_cats) else "Other"
+                )
 
-        # Modal imputation for remaining missing categorical values: if the customer has previous purchases, use their mode; otherwise, fall back to the global mode
+        # Causal modal imputation per customer: only uses non-null values up to current row
         for col, default_mode in self.categorical_modes_.items():
             if col in df.columns:
-                df[col] = df.groupby(self.cust_id_col)[col].transform(
-    lambda s: s.fillna(s.dropna().mode().iloc[0] if not s.dropna().empty else np.nan)
-)
-                df[col] = df[col].fillna(default_mode)
+                if self.cust_id_col in df.columns:
+                    imputed_series = pd.Series(index=df.index, dtype=object)
+
+                    for _, grp in df.groupby(self.cust_id_col, sort=False):
+                        seen_counts: Dict[Any, int] = {}
+                        for idx, val in grp[col].items():
+                            if pd.isna(val):
+                                if seen_counts:
+                                    # Pick most frequent prior value deterministically
+                                    best_cat = max(
+                                        seen_counts.items(),
+                                        key=lambda kv: (kv[1], str(kv[0])),
+                                    )[0]
+                                    imputed_series.loc[idx] = best_cat
+                                else:
+                                    imputed_series.loc[idx] = default_mode
+                            else:
+                                imputed_series.loc[idx] = val
+                                seen_counts[val] = seen_counts.get(val, 0) + 1
+
+                    df[col] = imputed_series
+                else:
+                    df[col] = df[col].fillna(default_mode)
 
         return df
 

@@ -1,6 +1,7 @@
 """Model construction for Regression tasks."""
 import numpy as np
 from sklearn.linear_model import Lasso, LogisticRegression
+from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeRegressor
 from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import (
@@ -13,6 +14,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.base import BaseEstimator
 from sklearn.feature_selection import SelectorMixin
 from xgboost import XGBRegressor
+from src.preprocessing import build_preprocessor
 
 
 def build_regressor(regression_config: dict):
@@ -30,31 +32,38 @@ def build_regressor(regression_config: dict):
     return _REGRESSORS[model_type](**params)
 
 
-def build_regression_pipeline(
-    preprocessing_config: dict,
-    regression_config: dict,
-    selection_config: dict = None,
-    memory=None,
-) -> Pipeline:
+def build_regression_pipeline(preprocessing_config: dict, model_config: dict, selection_config: dict | None = None, memory=None):
     """
-    Leak-safe regression pipeline: preprocessing, optional feature selection, and regressor.
+    Builds the full regression pipeline: preprocessor + optional selector + model.
     """
-    from src.preprocessing import build_preprocessor
+    steps = []
 
-    steps = [("prep", build_preprocessor(preprocessing_config))]
+    # 1. Add Preprocessing step
+    preprocessor = build_preprocessor(preprocessing_config)
+    steps.append(("preprocessor", preprocessor))
 
+    # 2. Add Feature Selection step if enabled in config
     if selection_config and selection_config.get("enabled", False):
-        steps.append(
-            (
-                "select",
-                RegressionVoteSelector(
-                    min_votes=selection_config.get("min_votes", 2),
-                    random_state=selection_config.get("random_state"),
-                ),
-            )
-        )
+        select_params = selection_config.get("params", {})
+        selector = RegressionVoteSelector(**select_params)
+        steps.append(("select", selector))
 
-    steps.append(("model", build_regressor(regression_config)))
+    # 3. Add Model step
+    model_type = model_config["type"]
+    params = model_config.get("params") or {}
+    
+    if "_REGRESSORS" in globals() or "_REGRESSORS" in locals():
+        model = _REGRESSORS[model_type](**params)
+    else:
+        reg_models = {
+            "hist_gradient_boosting": HistGradientBoostingRegressor,
+            "gradient_boosting": GradientBoostingRegressor,
+            "xgboost": XGBRegressor,
+        }
+        model = reg_models.get(model_type, HistGradientBoostingRegressor)(**params)
+
+    steps.append(("model", model))
+
     return Pipeline(steps, memory=memory)
 
 
@@ -70,6 +79,7 @@ class RegressionVoteSelector(SelectorMixin, BaseEstimator):
     """
     Feature selector adapted for regression tasks, combining Random Forest,
     Gradient Boosting, and L1 Regularization (Lasso) importances/coefficients.
+    Includes feature scaling for Lasso to prevent convergence warnings.
     """
 
     def __init__(self, min_votes: int = 2, random_state=None):
@@ -77,11 +87,18 @@ class RegressionVoteSelector(SelectorMixin, BaseEstimator):
         self.random_state = random_state
 
     def fit(self, X, y):
+        # 1. Scale data temporarily to guarantee Lasso converges without warnings
+        scaler = StandardScaler()
+        X_scaled = scaler.fit_transform(X)
+
+        # 2. Train support models (trees use unscaled X, Lasso uses scaled X)
         forest = RandomForestRegressor(
             n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1
         ).fit(X, y)
+        
         booster = GradientBoostingRegressor(random_state=self.random_state).fit(X, y)
-        lasso = Lasso(alpha=0.01, random_state=self.random_state).fit(X, y)
+        
+        lasso = Lasso(alpha=0.01, max_iter=20000, random_state=self.random_state).fit(X_scaled, y)
 
         self.votes_ = (
             (forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
