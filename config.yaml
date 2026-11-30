@@ -125,33 +125,40 @@ preprocessing:
 cross_validation:
   strategy: "timeseries" # Options: "timeseries", "kfold", etc.
   n_splits: 5
+  random_state: 42
 
 # Classification Task Configuration
 classification:
   model:
-    type: "xgboost"  # Options: logistic_regression, random_forest, xgboost, etc.
+    type: "hist_gradient_boosting"  
     params:
       random_state: 42
       #max_iter: 1000
+      #class_weight: balanced
   selection:
     enabled: true
     min_votes: 2
+    random_state: 42
 
 # Regression Task Configuration
 regression:
   model:
-    type: "xgboost"  # Options: hist_gradient_boosting, gradient_boosting, xgboost, etc.
+    type: "xgboost" 
     params:
       random_state: 42
   selection:
     enabled: true
     min_votes: 2
+    random_state: 42
     
-
-#feature_selection:
-#  enabled: true
-#  min_votes: 2
-#  random_state: 42
+# Other models' params, to swap in:
+  # decision_tree:          {random_state: 42}
+  # logistic_regression:    {max_iter: 2000}
+  # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
+  # adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
+  # random forest:          {n_estimators: 200, random_state: 42, n_jobs: -1}
+  # hist_gradient_boosting: {random_state: 42, class_weight: balanced}
+  # xgboost:               {random_state: 42, n_jobs: -1}
 
 output:
   clf_model_path: "models/clf_model.joblib"
@@ -160,7 +167,7 @@ output:
   regression_predictions_path: "results/regression_predictions.csv"
 
 
-tuning:
+classification_tuning:
   enabled: true
   n_trials: 30
   n_splits: 5                                       # folds that score each candidate
@@ -207,7 +214,51 @@ tuning:
       model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
       model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
       model__gamma: {type: float, low: 0.0, high: 5.0}
-    
+
+
+regression_tuning:
+  enabled: true
+  n_trials: 30
+  n_splits: 5                                       # folds that score each candidate
+  n_jobs: -1
+  random_state: 42                                  # seeds the sampler and those folds
+  # Keys are Pipeline parameter names. Types: int / float (low, high, log) or categorical (choices).
+  # Ensembles take minutes per run: use a small n_trials while testing.
+  search_spaces:
+    decision_tree:
+      model__max_depth: {type: int, low: 1, high: 20}
+      model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
+      model__criterion: {type: categorical, choices: ["squared_error", "friedman_mse", "absolute_error"]}
+    random_forest:
+      model__max_depth: {type: int, low: 2, high: 30}
+      model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
+      model__max_features: {type: categorical, choices: ["sqrt", 0.5, 1.0]}
+    adaboost:
+      model__estimator__max_depth: {type: int, low: 1, high: 8}
+      model__n_estimators: {type: int, low: 25, high: 400, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 1.0, log: true}
+    gradient_boosting:
+      model__n_estimators: {type: int, low: 25, high: 500, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 0.5, log: true}
+      model__max_depth: {type: int, low: 1, high: 6}
+      model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
+      model__subsample: {type: float, low: 0.5, high: 1.0}
+    hist_gradient_boosting:
+      model__max_iter: {type: int, low: 25, high: 500, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 0.5, log: true}
+      model__max_leaf_nodes: {type: int, low: 2, high: 63, log: true}
+      model__min_samples_leaf: {type: int, low: 5, high: 200, log: true}
+      model__l2_regularization: {type: float, low: 0.000001, high: 10.0, log: true}
+    xgboost:
+      model__n_estimators: {type: int, low: 50, high: 600, log: true}
+      model__learning_rate: {type: float, low: 0.01, high: 0.3, log: true}
+      model__max_depth: {type: int, low: 1, high: 8}
+      model__min_child_weight: {type: float, low: 1.0, high: 50.0, log: true}
+      model__subsample: {type: float, low: 0.5, high: 1.0}
+      model__colsample_bytree: {type: float, low: 0.5, high: 1.0}
+      model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
+      model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
+      model__gamma: {type: float, low: 0.0, high: 5.0} 
 
 
 

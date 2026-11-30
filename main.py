@@ -5,11 +5,12 @@ main.py - Pipeline execution entry point for both Classification and Regression 
 from datetime import datetime
 import os
 from pathlib import Path
+import random
 import joblib
 import yaml
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import TimeSeriesSplit
+from sklearn.model_selection import KFold, StratifiedKFold, TimeSeriesSplit
 
 from src.data import load_datasets
 from src.preparation import DataPreparation
@@ -24,45 +25,10 @@ from src.evaluate import (
     oof_regression_report,
 )
 from src.tuning import tune_pipeline, nested_cross_validate, tuning_report
-from src.results import save_run, generate_test_submission, save_scores, summarize_runs
+from src.results import save_run, generate_test_submission, save_scores, summarize_runs, build_score_row
 
 
-def _build_score_row(
-    run_id: str,
-    task: str,
-    target: str,
-    model_cfg: dict,
-    sel_cfg: dict,
-    prep_config: dict,
-    cv_strategy: str,
-    selection_metric: str,
-    fold_scores: pd.DataFrame,
-    tuned: bool,
-    study=None,
-    threshold: float | None = None,
-) -> dict:
-    """Builds a standardized scoreboard row for either classification or regression."""
-    val_scores = fold_scores["validation"]
-    return {
-        "run": run_id,
-        "task": task,
-        "target": target,
-        "cv_strategy": cv_strategy,
-        "model": model_cfg.get("type", "unknown"),
-        "tuned": tuned,
-        "threshold": threshold,
-        "encoder": prep_config.get("encoder"),
-        "scaler": prep_config.get("scaler"),
-        "feature_selection": (
-            f"min_votes {sel_cfg.get('min_votes', 2)}" if sel_cfg.get("enabled") else "off"
-        ),
-        "params": str(model_cfg.get("params", {})),
-        "tuned_params": str(study.best_params) if (tuned and study is not None) else "",
-        "metric": selection_metric,
-        "mean": float(val_scores.mean()),
-        "std": float(val_scores.std(ddof=1)) if len(val_scores) > 1 else 0.0,
-        **{f"fold_{i}": float(score) for i, score in enumerate(val_scores, start=1)},
-    }
+
 
 
 def main():
@@ -72,6 +38,19 @@ def main():
     config_path = Path("config.yaml")
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
+
+    tuning_config = config.get("classification_tuning", {"enabled": False})
+    reg_tuning_config = config.get("regression_tuning", tuning_config)
+    cv_config = config.get("cross_validation", {"strategy": "timeseries", "n_splits": 5})
+
+    random_state = int(
+        config.get("random_state")
+        if config.get("random_state") is not None
+        else tuning_config.get("random_state", cv_config.get("random_state", 42))
+    )
+    os.environ["PYTHONHASHSEED"] = str(random_state)
+    random.seed(random_state)
+    np.random.seed(random_state)
 
     print("=== 1. LOADING DATASETS ===")
     df_train_raw, df_test_raw = load_datasets(config)
@@ -111,14 +90,37 @@ def main():
     print(f"Regression Target shape (y):     {y_train_reg.shape}")
 
     # 4. Configurations for CV, Tuning and Feature Selection
-    cv_config = config.get("cross_validation", {"n_splits": 5})
-    tscv = TimeSeriesSplit(n_splits=cv_config.get("n_splits", 5))
+    cv_strategy = str(cv_config.get("strategy", "timeseries")).lower()
+    n_splits = int(cv_config.get("n_splits", 5))
+    cv_seed = int(cv_config.get("random_state", random_state))
 
-    tuning_config = config.get("tuning", {"enabled": False})
-    tuning_enabled = tuning_config.get("enabled", False)
-    n_trials = tuning_config.get("n_trials", 20)
-    random_state = tuning_config.get("random_state", 42)
+    if cv_strategy in {"timeseries", "tscv", "time_series"}:
+        cv_splitter = TimeSeriesSplit(n_splits=n_splits)
+        cv_strategy_label = "TimeSeriesSplit"
+    elif cv_strategy in {"kfold", "k_fold"}:
+        cv_splitter = KFold(n_splits=n_splits, shuffle=True, random_state=cv_seed)
+        cv_strategy_label = "KFold"
+    elif cv_strategy in {"stratified_kfold", "stratified"}:
+        cv_splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=cv_seed)
+        cv_strategy_label = "StratifiedKFold"
+    else:
+        raise ValueError(f"Unsupported cross-validation strategy: '{cv_strategy}'")
+
+    tuning_enabled = bool(tuning_config.get("enabled", False))
+    n_trials = int(tuning_config.get("n_trials", 20))
+    tuning_seed = int(tuning_config.get("random_state", random_state))
+    tuning_n_jobs = int(tuning_config.get("n_jobs", -1))
+    tuning_splits = int(tuning_config.get("n_splits", n_splits))
     search_spaces = tuning_config.get("search_spaces", {})
+
+    if tuning_splits == n_splits and tuning_seed == cv_seed:
+        inner_cv = cv_splitter
+    elif cv_strategy in {"timeseries", "tscv", "time_series"}:
+        inner_cv = TimeSeriesSplit(n_splits=tuning_splits)
+    elif cv_strategy in {"stratified_kfold", "stratified"}:
+        inner_cv = StratifiedKFold(n_splits=tuning_splits, shuffle=True, random_state=tuning_seed)
+    else:
+        inner_cv = KFold(n_splits=tuning_splits, shuffle=True, random_state=tuning_seed)
 
     # Global feature selection config (fallback if task-specific is missing)
     global_fs_config = config.get("feature_selection", {"enabled": False})
@@ -129,7 +131,9 @@ def main():
     print("\n=== 3. TRAINING & EVALUATING CLASSIFICATION TASK ===")
     clf_config = config.get("classification", {})
     clf_model_cfg = clf_config.get("model", {"type": "logistic_regression", "params": {}})
-    clf_sel_cfg = clf_config.get("selection", global_fs_config)
+    clf_sel_cfg = {**global_fs_config, **(clf_config.get("selection") or {})}
+    if clf_sel_cfg.get("random_state") is None:
+        clf_sel_cfg["random_state"] = random_state
 
     clf_pipeline = build_clf_pipeline(
         preprocessing_config=prep_config,
@@ -137,7 +141,7 @@ def main():
         selection_config=clf_sel_cfg,
     )
 
-    clf_metrics = ["roc_auc", "accuracy", "f1"]
+    clf_metrics = ["roc_auc", "accuracy", "f1", "precision", "recall"]
     clf_scorers = build_scorers(clf_metrics)
     selection_metric_clf = "f1"
 
@@ -146,32 +150,34 @@ def main():
     clf_tuned_active = bool(tuning_enabled and search_space_clf)
     clf_study = None
 
+
+
     if clf_tuned_active:
         print(f"Running Optuna tuning for classification model ({model_type_clf}) with {n_trials} trials...")
         clf_fold_scores, clf_oof_preds = nested_cross_validate(
             pipeline=clf_pipeline,
             X=X_train_clf,
             y=y_train_clf,
-            outer_cv=tscv,
-            inner_cv=tscv,
+            outer_cv=cv_splitter,
+            inner_cv=inner_cv,
             scorers=clf_scorers,
             selection_metric=selection_metric_clf,
             search_space=search_space_clf,
             n_trials=n_trials,
-            random_state=random_state,
-            n_jobs=-1,
+            random_state=tuning_seed,
+            n_jobs=tuning_n_jobs,
             task_type="classification",
         )
         final_clf_pipeline, clf_study = tune_pipeline(
             clf_pipeline,
             X_train_clf,
             y_train_clf,
-            tscv,
+            inner_cv,
             clf_scorers[selection_metric_clf],
             search_space_clf,
             n_trials,
-            random_state,
-            n_jobs=-1,
+            tuning_seed,
+            n_jobs=tuning_n_jobs,
         )
         clf_cv_text = tuning_report(clf_study, clf_fold_scores, selection_metric_clf)
     else:
@@ -180,11 +186,11 @@ def main():
             pipeline=clf_pipeline,
             X=X_train_clf,
             y=y_train_clf,
-            cv=tscv,
+            cv=cv_splitter,
             scorers=clf_scorers,
             selection_metric=selection_metric_clf,
             task_type="classification",
-            n_jobs=-1,
+            n_jobs=tuning_n_jobs,
         )
         clf_cv_text = cv_report(clf_fold_scores, clf_metrics, selection_metric_clf, "Classification CV Report")
         final_clf_pipeline = clf_pipeline
@@ -194,14 +200,14 @@ def main():
     print("\n" + clf_oof_text)
 
     # Save classification run to scoreboard CSV
-    clf_score_row = _build_score_row(
+    clf_score_row = build_score_row(
         run_id=run_id,
         task="classification",
         target=target_clf,
         model_cfg=clf_model_cfg,
         sel_cfg=clf_sel_cfg,
         prep_config=prep_config,
-        cv_strategy="TimeSeriesSplit",
+        cv_strategy=cv_strategy_label,
         selection_metric=selection_metric_clf,
         fold_scores=clf_fold_scores,
         tuned=clf_tuned_active,
@@ -250,8 +256,10 @@ def main():
     # ==========================================
     print("\n=== 4. TRAINING & EVALUATING REGRESSION TASK ===")
     reg_config = config.get("regression", {})
-    reg_model_cfg = reg_config.get("model", {"type": "hist_gradient_boosting", "params": {}})
-    reg_sel_cfg = reg_config.get("selection", global_fs_config)
+    reg_model_cfg = reg_config.get("model", {"type": "xboost", "params": {}})
+    reg_sel_cfg = {**global_fs_config, **(reg_config.get("selection") or {})}
+    if reg_sel_cfg.get("random_state") is None:
+        reg_sel_cfg["random_state"] = random_state
 
     reg_pipeline = build_reg_pipeline(
         preprocessing_config=prep_config,
@@ -270,37 +278,43 @@ def main():
         reg_scorers = build_scorers(reg_metrics)
         selection_metric_reg = "neg_root_mean_squared_error"
 
+        reg_tuning_enabled = bool(reg_tuning_config.get("enabled", False))
+        reg_n_trials = int(reg_tuning_config.get("n_trials", 20))
+        reg_tuning_seed = int(reg_tuning_config.get("random_state", random_state))
+        reg_tuning_n_jobs = int(reg_tuning_config.get("n_jobs", -1))
+        reg_search_spaces = reg_tuning_config.get("search_spaces", {})
+
         model_type_reg = reg_model_cfg.get("type", "hist_gradient_boosting")
-        search_space_reg = search_spaces.get(model_type_reg, {}) if tuning_enabled else {}
-        reg_tuned_active = bool(tuning_enabled and search_space_reg)
+        search_space_reg = reg_search_spaces.get(model_type_reg, {}) if reg_tuning_enabled else {}
+        reg_tuned_active = bool(reg_tuning_enabled and search_space_reg)
         reg_study = None
 
         if reg_tuned_active:
-            print(f"Running Optuna tuning for regression model ({model_type_reg}) with {n_trials} trials...")
+            print(f"Running Optuna tuning for regression model ({model_type_reg}) with {reg_n_trials} trials...")
             reg_fold_scores, reg_oof_preds = nested_cross_validate(
                 pipeline=reg_pipeline,
                 X=X_train_reg_filtered,
                 y=y_train_reg_filtered,
-                outer_cv=tscv,
-                inner_cv=tscv,
+                outer_cv=cv_splitter,
+                inner_cv=inner_cv,
                 scorers=reg_scorers,
                 selection_metric=selection_metric_reg,
                 search_space=search_space_reg,
-                n_trials=n_trials,
-                random_state=random_state,
-                n_jobs=-1,
+                n_trials=reg_n_trials,
+                random_state=reg_tuning_seed,
+                n_jobs=reg_tuning_n_jobs,
                 task_type="regression",
             )
             final_reg_pipeline, reg_study = tune_pipeline(
                 reg_pipeline,
                 X_train_reg_filtered,
                 y_train_reg_filtered,
-                tscv,
+                inner_cv,
                 reg_scorers[selection_metric_reg],
                 search_space_reg,
-                n_trials,
-                random_state,
-                n_jobs=-1,
+                reg_n_trials,
+                reg_tuning_seed,
+                n_jobs=reg_tuning_n_jobs,
             )
             reg_cv_text = tuning_report(reg_study, reg_fold_scores, selection_metric_reg)
         else:
@@ -309,11 +323,11 @@ def main():
                 pipeline=reg_pipeline,
                 X=X_train_reg_filtered,
                 y=y_train_reg_filtered,
-                cv=tscv,
+                cv=cv_splitter,
                 scorers=reg_scorers,
                 selection_metric=selection_metric_reg,
                 task_type="regression",
-                n_jobs=-1,
+                n_jobs=reg_tuning_n_jobs,
             )
             reg_cv_text = cv_report(reg_fold_scores, reg_metrics, selection_metric_reg, "Regression CV Report")
             final_reg_pipeline = reg_pipeline
@@ -323,14 +337,14 @@ def main():
         print("\n" + reg_oof_text)
 
         # Save regression run to scoreboard CSV
-        reg_score_row = _build_score_row(
+        reg_score_row = build_score_row(
             run_id=run_id,
             task="regression",
             target=target_reg,
             model_cfg=reg_model_cfg,
             sel_cfg=reg_sel_cfg,
             prep_config=prep_config,
-            cv_strategy="TimeSeriesSplit",
+            cv_strategy=cv_strategy_label,
             selection_metric=selection_metric_reg,
             fold_scores=reg_fold_scores,
             tuned=reg_tuned_active,

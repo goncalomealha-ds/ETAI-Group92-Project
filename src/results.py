@@ -139,6 +139,44 @@ def summarize_runs(runs_csv_path: str = "results/runs.csv", output_csv_path: str
 #    return runs
 
 
+def build_score_row(
+    run_id: str,
+    task: str,
+    target: str,
+    model_cfg: dict,
+    sel_cfg: dict,
+    prep_config: dict,
+    cv_strategy: str,
+    selection_metric: str,
+    fold_scores: pd.DataFrame,
+    tuned: bool,
+    study=None,
+    threshold: float | None = None,
+) -> dict:
+    """Builds a standardized scoreboard row for either classification or regression."""
+    val_scores = fold_scores["validation"]
+    return {
+        "run": run_id,
+        "task": task,
+        "target": target,
+        "cv_strategy": cv_strategy,
+        "model": model_cfg.get("type", "unknown"),
+        "tuned": tuned,
+        "threshold": threshold,
+        "encoder": prep_config.get("encoder"),
+        "scaler": prep_config.get("scaler"),
+        "feature_selection": (
+            f"min_votes {sel_cfg.get('min_votes', 2)}" if sel_cfg.get("enabled") else "off"
+        ),
+        "params": str(model_cfg.get("params", {})),
+        "tuned_params": str(study.best_params) if (tuned and study is not None) else "",
+        "metric": selection_metric,
+        "mean": float(val_scores.mean()),
+        "std": float(val_scores.std(ddof=1)) if len(val_scores) > 1 else 0.0,
+        **{f"fold_{i}": float(score) for i, score in enumerate(val_scores, start=1)},
+    }
+
+
 def generate_test_submission(
     ids,
     clf_preds,
