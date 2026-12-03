@@ -130,7 +130,7 @@ cross_validation:
 # Classification Task Configuration
 classification:
   model:
-    type: "hist_gradient_boosting"  
+    type: "random_forest"  
     params:
       random_state: 42
       #max_iter: 1000
@@ -157,6 +157,7 @@ regression:
   # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
   # adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
   # random forest:          {n_estimators: 200, random_state: 42, n_jobs: -1}
+  # gradient_boosting:      {n_estimators: 200, learning_rate: 0.1, max_depth: 3, random_state: 42}
   # hist_gradient_boosting: {random_state: 42, class_weight: balanced}
   # xgboost:               {random_state: 42, n_jobs: -1}
 
@@ -168,7 +169,7 @@ output:
 
 
 classification_tuning:
-  enabled: true
+  enabled: false
   n_trials: 30
   n_splits: 5                                       # folds that score each candidate
   n_jobs: -1
@@ -176,6 +177,10 @@ classification_tuning:
   # Keys are Pipeline parameter names. Types: int / float (low, high, log) or categorical (choices).
   # Ensembles take minutes per run: use a small n_trials while testing.
   search_spaces:
+    logistic_regression:
+      model__C: {type: float, low: 0.001, high: 100.0, log: true}
+      model__penalty: {type: categorical, choices: ["l2"]}
+      model__max_iter: {type: int, low: 200, high: 2000}
     decision_tree:
       model__max_depth: {type: int, low: 1, high: 20}
       model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
@@ -217,7 +222,7 @@ classification_tuning:
 
 
 regression_tuning:
-  enabled: true
+  enabled: false
   n_trials: 30
   n_splits: 5                                       # folds that score each candidate
   n_jobs: -1
@@ -259,8 +264,3 @@ regression_tuning:
       model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
       model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
       model__gamma: {type: float, low: 0.0, high: 5.0} 
-
-
-
-
-
