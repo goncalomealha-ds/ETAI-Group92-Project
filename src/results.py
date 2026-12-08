@@ -7,12 +7,19 @@ file in `results/` instead, so you can open it again later, or compare two runs 
 after changing something in config.yaml.
 """
 
+from datetime import datetime
 import os
 import pandas as pd
-from datetime import datetime
 
 
-def save_run(results_dir: str, config: dict, report_text: str, task_name: str = "classification", pipeline=None, feature_names=None) -> str:
+def save_run(
+    results_dir: str,
+    config: dict,
+    report_text: str,
+    task_name: str = "classification",
+    pipeline=None,
+    feature_names=None,
+) -> str:
     """
     Writes one run's full report to a timestamped .txt file inside
     `results/` (created automatically if it doesn't exist yet) and
@@ -20,14 +27,15 @@ def save_run(results_dir: str, config: dict, report_text: str, task_name: str = 
     """
     os.makedirs(results_dir, exist_ok=True)
 
+    # Use a timestamp suffix so consecutive runs do not overwrite previous reports
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = os.path.join(results_dir, f"run_{task_name}_{timestamp}.txt")
 
-    # 1. Obtain task-specific settings (classification or regression)
+    # 1. Obtain task-specific settings (classification or regression), falling back to top-level keys
     task_cfg = config.get(task_name, {})
     model_cfg = task_cfg.get("model", config.get("model", {}))
     fs_config = task_cfg.get("selection", config.get("feature_selection", {}))
-    
+
     fs_enabled = fs_config.get("enabled", False)
     fs_line = (
         f"Feature selection: enabled={fs_enabled} (min_votes={fs_config.get('min_votes', 2)})\n"
@@ -35,7 +43,7 @@ def save_run(results_dir: str, config: dict, report_text: str, task_name: str = 
         else "Feature selection: enabled=False\n"
     )
 
-    # 2. Extract selected features
+    # 2. Extract selected and dropped features from the fitted selector step, if available
     fs_report = ""
     if fs_enabled and pipeline is not None and feature_names is not None:
         if "select" in pipeline.named_steps:
@@ -51,13 +59,14 @@ def save_run(results_dir: str, config: dict, report_text: str, task_name: str = 
                     f"Features dropped ({len(dropped)}): {dropped}\n"
                 )
 
-    # 3. Construct header
+    # 3. Construct report header with run metadata and configuration snapshot
     header = (
         f"Run: {timestamp}\n"
         f"Task: {task_name}\n"
         f"Model: {model_cfg.get('type', 'unknown')}  params={model_cfg.get('params', {})}\n"
         f"{fs_line}"
-        + "=" * 60 + "\n\n"
+        + "=" * 60
+        + "\n\n"
     )
 
     full_content = header + report_text + (f"\n{fs_report}" if fs_report else "")
@@ -73,6 +82,7 @@ def save_scores(path: str, row: dict, dedup_on: list[str] | None = None) -> pd.D
     Appends (or updates, if `dedup_on` is given) one experiment run to `path` (CSV)
     and returns all recorded runs across tasks (classification and regression).
     """
+    # Read run IDs as strings so leading zeros or numeric IDs are preserved consistently
     runs = pd.read_csv(path, dtype={"run": str}) if os.path.exists(path) else pd.DataFrame()
     new_df = pd.DataFrame([row])
 
@@ -81,6 +91,7 @@ def save_scores(path: str, row: dict, dedup_on: list[str] | None = None) -> pd.D
     else:
         combined = pd.concat([runs, new_df], ignore_index=True)
 
+    # Optionally replace prior rows matching `dedup_on` columns, keeping the latest run
     if dedup_on:
         existing_cols = [c for c in dedup_on if c in combined.columns]
         if existing_cols:
@@ -91,7 +102,10 @@ def save_scores(path: str, row: dict, dedup_on: list[str] | None = None) -> pd.D
     return combined
 
 
-def summarize_runs(runs_csv_path: str = "results/runs.csv", output_csv_path: str | None = "results/runs_summary.csv") -> pd.DataFrame:
+def summarize_runs(
+    runs_csv_path: str = "results/runs.csv",
+    output_csv_path: str | None = "results/runs_summary.csv",
+) -> pd.DataFrame:
     """
     Aggregates experiment runs by task, model, tuned flag, and metric,
     returning a ranked summary DataFrame and optionally saving it to CSV.
@@ -103,6 +117,7 @@ def summarize_runs(runs_csv_path: str = "results/runs.csv", output_csv_path: str
     rows = []
     group_cols = [c for c in ["task", "model", "tuned", "metric"] if c in runs.columns]
 
+    # Group runs by experiment configuration and pick the best-performing run per group
     for keys, grp in runs.groupby(group_cols, dropna=False):
         if not isinstance(keys, tuple):
             keys = (keys,)
@@ -123,6 +138,7 @@ def summarize_runs(runs_csv_path: str = "results/runs.csv", output_csv_path: str
 
     summary = pd.DataFrame(rows)
     if not summary.empty:
+        # Rank highest-scoring configurations first within each task
         summary = summary.sort_values(["task", "best_mean"], ascending=[True, False]).reset_index(drop=True)
 
     if output_csv_path:
@@ -130,13 +146,15 @@ def summarize_runs(runs_csv_path: str = "results/runs.csv", output_csv_path: str
 
     return summary
 
-#def save_scores(path: str, row: dict) -> pd.DataFrame:
-#    """Appends one run to the CSV at `path` (created if needed) and returns all runs."""
-#    runs = pd.read_csv(path, dtype={"run": str}) if os.path.exists(path) else pd.DataFrame()
-#    runs = pd.concat([runs, pd.DataFrame([row])], ignore_index=True)
-#    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-#    runs.to_csv(path, index=False)
-#    return runs
+
+# Legacy append-only helper kept for reference:
+# def save_scores(path: str, row: dict) -> pd.DataFrame:
+#     """Appends one run to the CSV at `path` (created if needed) and returns all runs."""
+#     runs = pd.read_csv(path, dtype={"run": str}) if os.path.exists(path) else pd.DataFrame()
+#     runs = pd.concat([runs, pd.DataFrame([row])], ignore_index=True)
+#     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+#     runs.to_csv(path, index=False)
+#     return runs
 
 
 def build_score_row(
@@ -172,7 +190,9 @@ def build_score_row(
         "tuned_params": str(study.best_params) if (tuned and study is not None) else "",
         "metric": selection_metric,
         "mean": float(val_scores.mean()),
+        # Use sample standard deviation (ddof=1) across folds when more than one fold exists
         "std": float(val_scores.std(ddof=1)) if len(val_scores) > 1 else 0.0,
+        # Unpack each validation fold score into its own column (fold_1, fold_2, ...)
         **{f"fold_{i}": float(score) for i, score in enumerate(val_scores, start=1)},
     }
 
@@ -190,5 +210,6 @@ def generate_test_submission(
     })
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    # Write without row index so the submission contains only the ID and prediction columns
     sub_df.to_csv(output_path, index=False)
     print(f"Test submission successfully saved to: {output_path}")

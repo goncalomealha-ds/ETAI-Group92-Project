@@ -19,16 +19,38 @@ from sklearn.utils.validation import check_is_fitted
 from src.preprocessing import build_preprocessor
 
 def adaboost(max_depth: int = 1, **params):
+    """Build an AdaBoost classifier using shallow decision trees as weak learners."""
     return AdaBoostClassifier(estimator=DecisionTreeClassifier(max_depth=max_depth), **params)
 
-def oblique_random_forest(n_estimators: int = 100, max_depth: int = 1, n_components: int = 10, density = "auto", random_state = None,  n_jobs = None, **tree_params):
+
+def oblique_random_forest(
+    n_estimators: int = 100,
+    max_depth: int = 1,
+    n_components: int = 10,
+    density="auto",
+    random_state=None,
+    n_jobs=None,
+    **tree_params,
+):
+    """
+    Build a bagged ensemble of oblique trees where each tree splits on sparse
+    random linear combinations of features rather than single axis-aligned features.
+    """
     tree_params.setdefault("max_features", "sqrt")
+    # Project features into random linear combinations before fitting the base tree
     oblique_tree = Pipeline([
         ("project", SparseRandomProjection(n_components=n_components, density=density)),
         ("tree", DecisionTreeClassifier(**tree_params)),
     ])
-    return BaggingClassifier(estimator=oblique_tree, n_estimators=n_estimators,
-                            random_state=random_state, n_jobs=n_jobs)
+    return BaggingClassifier(
+        estimator=oblique_tree,
+        n_estimators=n_estimators,
+        random_state=random_state,
+        n_jobs=n_jobs,
+    )
+
+
+# Registry mapping config model names to estimator constructors
 _MODELS = {
     "dummy": DummyClassifier,
     "logistic_regression": LogisticRegression,
@@ -44,8 +66,9 @@ _MODELS = {
 
 
 def build_model(model_config: dict):
-    """Builds the model named by `model_config["type"]` with `model_config["params"]`."""
+    """Build the model named by `model_config["type"]` with `model_config["params"]`."""
     model_type = model_config["type"]
+    # Copy params so downstream mutations do not alter the loaded config dictionary
     params = dict(model_config.get("params") or {})
 
     if model_type not in _MODELS:
@@ -68,8 +91,9 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         self.min_votes = min_votes
         self.random_state = random_state
 
-    # Keep sklearn's public fit(X, y) signature.
+    # Keep sklearn's public fit(X, y) signature
     def fit(self, X, y):
+        # Fit three diverse base estimators solely on training fold data to avoid leakage
         forest = RandomForestClassifier(
             n_estimators=200,
             min_samples_leaf=20,
@@ -86,6 +110,8 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         forest.fit(X, y)
         booster.fit(X, y)
         lasso.fit(X, y)
+
+        # Aggregate binary votes across tree importances and non-zero L1 coefficients
         self.votes_ = (
             (forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
             + (booster.feature_importances_ > booster.feature_importances_.mean()).astype(int)
@@ -95,6 +121,7 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         return self
 
     def _get_support_mask(self):
+        # Ensure fit() has been called before returning the boolean feature mask
         check_is_fitted(self, "support_")
         return self.support_
 
@@ -112,11 +139,11 @@ def build_classification_pipeline(
     """
     steps = []
 
-    # 1. Add Preprocessing step
+    # 1. Add preprocessing step
     preprocessor = build_preprocessor(preprocessing_config)
     steps.append(("preprocessor", preprocessor))
 
-    # 2. Add Feature Selection step if enabled in config
+    # 2. Optionally add voting-based feature selection after preprocessing
     if selection_config and selection_config.get("enabled", False):
         nested_params = selection_config.get("params") or {}
         min_votes = selection_config.get("min_votes", nested_params.get("min_votes", 2))
@@ -124,7 +151,7 @@ def build_classification_pipeline(
         selector = VoteSelector(min_votes=min_votes, random_state=random_state)
         steps.append(("select", selector))
 
-    # 3. Add Model step
+    # 3. Add final classification estimator
     model = build_model(model_config)
     steps.append(("model", model))
 

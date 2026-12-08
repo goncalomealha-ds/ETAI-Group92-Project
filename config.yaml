@@ -130,7 +130,7 @@ cross_validation:
 # Classification Task Configuration
 classification:
   model:
-    type: "random_forest"  
+    type: "oblique_random_forest"  
     params:
       random_state: 42
       #max_iter: 1000
@@ -143,7 +143,7 @@ classification:
 # Regression Task Configuration
 regression:
   model:
-    type: "xgboost" 
+    type: "random_forest" 
     params:
       random_state: 42
   selection:
@@ -169,7 +169,7 @@ output:
 
 
 classification_tuning:
-  enabled: false
+  enabled: true
   n_trials: 30
   n_splits: 5                                       # folds that score each candidate
   n_jobs: -1
@@ -192,7 +192,7 @@ classification_tuning:
     oblique_random_forest:
       model__estimator__tree__max_depth: {type: int, low: 2, high: 30}
       model__estimator__tree__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
-      model__estimator__project__n_components: {type: int, low: 3, high: 10}   # <= number of features
+      model__estimator__project__n_components: {type: int, low: 3, high: 10}   # <= number of features 
     adaboost:
       model__estimator__max_depth: {type: int, low: 1, high: 8}
       model__n_estimators: {type: int, low: 25, high: 400, log: true}
@@ -222,7 +222,7 @@ classification_tuning:
 
 
 regression_tuning:
-  enabled: false
+  enabled: true
   n_trials: 30
   n_splits: 5                                       # folds that score each candidate
   n_jobs: -1
@@ -238,6 +238,12 @@ regression_tuning:
       model__max_depth: {type: int, low: 2, high: 30}
       model__min_samples_leaf: {type: int, low: 1, high: 200, log: true}
       model__max_features: {type: categorical, choices: ["sqrt", 0.5, 1.0]}
+    oblique_random_forest:
+      model__n_estimators: {type: int, low: 50, high: 250, log: true}
+      model__estimator__project__n_components: {type: int, low: 2, high: 15}
+      model__estimator__tree__max_depth: {type: int, low: 2, high: 20}
+      model__estimator__tree__min_samples_leaf: {type: int, low: 1, high: 100, log: true}
+      model__estimator__tree__max_features: {type: categorical, choices: ["sqrt", 0.5, 1.0]}
     adaboost:
       model__estimator__max_depth: {type: int, low: 1, high: 8}
       model__n_estimators: {type: int, low: 25, high: 400, log: true}
@@ -263,4 +269,4 @@ regression_tuning:
       model__colsample_bytree: {type: float, low: 0.5, high: 1.0}
       model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
       model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
-      model__gamma: {type: float, low: 0.0, high: 5.0} 
+      model__gamma: {type: float, low: 0.0, high: 5.0}

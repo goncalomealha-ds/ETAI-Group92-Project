@@ -14,7 +14,7 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 
 def _index_rows(data, idx):
-    """Slices rows safely for both pandas objects and NumPy arrays."""
+    """Slice rows safely for both pandas objects (.iloc) and NumPy arrays."""
     if hasattr(data, "iloc"):
         return data.iloc[idx]
     return data[idx]
@@ -32,7 +32,7 @@ def tune_pipeline(
     n_jobs: int = 1,
 ):
     """
-    Runs an Optuna study (seeded TPE sampler) on (X, y). Each trial draws one value per entry
+    Run an Optuna study (seeded TPE sampler) on (X, y). Each trial draws one value per entry
     of `search_space` (`type`: int / float / categorical; keys are Pipeline parameter names,
     e.g. `model__max_depth`), sets them on a fresh copy of `pipeline`, and returns its mean
     CV score over `cv` with `scorer` (the selection metric).
@@ -43,6 +43,7 @@ def tune_pipeline(
     resolved_scorer = get_scorer(scorer) if isinstance(scorer, str) else scorer
 
     def objective(trial):
+        # Sample candidate hyperparameters according to each search-space specification
         params = {}
         for name, spec in search_space.items():
             param_type = spec["type"]
@@ -67,6 +68,8 @@ def tune_pipeline(
                     f"Unknown search-space type for {name}: {param_type}. "
                     "Options: int, float, categorical"
                 )
+
+        # Clone the pipeline so each trial evaluates a fresh, unfitted estimator
         candidate = clone(pipeline).set_params(**params)
         scores = cross_val_score(
             candidate,
@@ -76,6 +79,8 @@ def tune_pipeline(
             scoring=resolved_scorer,
             n_jobs=n_jobs,
         )
+
+        # Store across-fold dispersion on the trial for later inspection in tuning_report()
         std_val = float(scores.std(ddof=1)) if len(scores) > 1 else 0.0
         trial.set_user_attr("std", std_val)
         return float(scores.mean())
@@ -83,6 +88,8 @@ def tune_pipeline(
     sampler = optuna.samplers.TPESampler(seed=random_state)
     study = optuna.create_study(direction="maximize", sampler=sampler)
     study.optimize(objective, n_trials=n_trials)
+
+    # Return an unfitted pipeline configured with the best trial parameters for refitting
     best_pipeline = clone(pipeline).set_params(**study.best_params)
     return best_pipeline, study
 
@@ -102,13 +109,15 @@ def nested_cross_validate(
     task_type: str = "classification",
 ):
     """
-    Honest estimate of the tuning procedure. For every outer fold: tune on the outer-training
-    rows (`tune_pipeline` with `inner_cv`, on `selection_metric`), refit the best pipeline on
-    them, and score it on the outer-validation rows, which took no part in the tuning.
+    Compute an unbiased estimate of the tuning procedure. For every outer fold: tune on the
+    outer-training rows (`tune_pipeline` with `inner_cv`, on `selection_metric`), refit the
+    best pipeline on them, and score it on the outer-validation rows, which took no part in
+    the tuning.
 
     Returns (fold_scores, oof_results), with extra columns: `inner_best` and hyperparameters.
     """
     rows = []
+    # Initialize with NaNs to handle TimeSeriesSplit folds where early rows are never validated
     oof_results = np.full(len(X), np.nan)
     sel_scorer = scorers[selection_metric]
 
@@ -118,6 +127,7 @@ def nested_cross_validate(
         X_val = _index_rows(X, val_idx)
         y_val = _index_rows(y, val_idx)
 
+        # Offset seed per outer fold so each inner Optuna study has an independent draw
         fold_seed = int(random_state) + fold if random_state is not None else None
         best_pipeline, study = tune_pipeline(
             pipeline=pipeline,
@@ -130,8 +140,9 @@ def nested_cross_validate(
             random_state=fold_seed,
             n_jobs=n_jobs,
         )
-        best_pipeline.fit(X_train, y_train)
 
+        # Refit selected configuration on all outer-training rows before evaluating outer validation
+        best_pipeline.fit(X_train, y_train)
         train_score = sel_scorer(best_pipeline, X_train, y_train)
 
         val_scores = {
@@ -139,6 +150,7 @@ def nested_cross_validate(
             for name, scorer in scorers.items()
         }
 
+        # Store out-of-fold predictions for the held-out outer validation fold
         if task_type == "classification":
             if hasattr(best_pipeline, "predict_proba"):
                 oof_results[val_idx] = best_pipeline.predict_proba(X_val)[:, 1]
@@ -162,11 +174,14 @@ def nested_cross_validate(
 
 def tuning_report(study, nested_scores: pd.DataFrame, selection_metric: str, top: int = 5) -> str:
     """
-    Best hyperparameters and top trials of the final study, plus the optimism check and outer-fold metrics, as text.
+    Format best hyperparameters and top trials from the full-dev Optuna study, along with
+    the nested-CV optimism check and outer-fold summary metrics.
     """
     trials = study.trials_dataframe(attrs=("number", "value", "params", "user_attrs"))
     trials = trials.rename(columns=lambda c: c.replace("params_", "").replace("user_attrs_", ""))
     trials = trials.rename(columns={"number": "trial", "value": f"mean {selection_metric}"})
+
+    # Compare inner tuning scores against outer nested CV to quantify selection optimism
     inner, outer = nested_scores["inner_best"].mean(), nested_scores["validation"].mean()
 
     lines = [

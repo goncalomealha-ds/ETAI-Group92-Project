@@ -6,17 +6,15 @@ from datetime import datetime
 import os
 from pathlib import Path
 import random
+
 import joblib
-import yaml
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import KFold, StratifiedKFold, TimeSeriesSplit
+import yaml
 
-from src.data import load_datasets
-from src.preparation import DataPreparation
-from src.preprocessing import split_features_target
 from src.classification import build_classification_pipeline as build_clf_pipeline
-from src.regression import build_regression_pipeline as build_reg_pipeline
+from src.data import load_datasets
 from src.evaluate import (
     build_scorers,
     cross_validate_pipeline,
@@ -24,17 +22,24 @@ from src.evaluate import (
     oof_classification_report,
     oof_regression_report,
 )
-from src.tuning import tune_pipeline, nested_cross_validate, tuning_report
-from src.results import save_run, generate_test_submission, save_scores, summarize_runs, build_score_row
-
-
-
+from src.preparation import DataPreparation
+from src.preprocessing import split_features_target
+from src.regression import build_regression_pipeline as build_reg_pipeline
+from src.results import (
+    build_score_row,
+    generate_test_submission,
+    save_run,
+    save_scores,
+    summarize_runs,
+)
+from src.tuning import nested_cross_validate, tuning_report, tune_pipeline
 
 
 def main():
+    """Run end-to-end data preparation, CV/tuning, model saving, submission export, and run summaries."""
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-    # 1. Load the configuration YAML file
+    # 1. Load project configuration from YAML
     config_path = Path("config.yaml")
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
@@ -43,6 +48,7 @@ def main():
     reg_tuning_config = config.get("regression_tuning", tuning_config)
     cv_config = config.get("cross_validation", {"strategy": "timeseries", "n_splits": 5})
 
+    # Seed Python, NumPy, and environment hash seed up front for reproducibility
     random_state = int(
         config.get("random_state")
         if config.get("random_state") is not None
@@ -57,12 +63,13 @@ def main():
     print(f"Loaded raw train set: {df_train_raw.shape}")
     print(f"Loaded raw test set:  {df_test_raw.shape}")
 
-    # 2. Initialize business preparation (shared)
+    # 2. Fit shared business preparation on training data and transform both train and test sets
     print("\n=== 2. RUNNING DATA PREPARATION ===")
     prep = DataPreparation(config)
     df_train_clean = prep.fit_transform(df_train_raw)
     df_test_clean = prep.transform(df_test_raw)
 
+    # Sort training data chronologically so time-series splits respect temporal ordering
     date_col = config.get("preparation", {}).get("date_column", "purchase_date")
     if date_col in df_train_clean.columns:
         df_train_clean = df_train_clean.sort_values(by=date_col).reset_index(drop=True)
@@ -76,7 +83,7 @@ def main():
     output_cfg = config.get("output", {})
     scoreboard_path = output_cfg.get("scoreboard", "results/runs.csv")
 
-    # 3. Split Features and Targets for both tasks
+    # 3. Split feature matrices, task targets, and auxiliary metadata for both pipeline stages
     target_clf = prep_cfg["target_classification"]
     X_train_clf, y_train_clf, extras_train_clf = split_features_target(df_train_clean, prep_cfg, target_clf)
     X_test_clf, y_test_clf, extras_test_clf = split_features_target(df_test_clean, prep_cfg, target_clf)
@@ -89,7 +96,7 @@ def main():
     print(f"Classification Target shape (y): {y_train_clf.shape}")
     print(f"Regression Target shape (y):     {y_train_reg.shape}")
 
-    # 4. Configurations for CV, Tuning and Feature Selection
+    # 4. Configure outer/inner cross-validation splitters, tuning options, and feature selection defaults
     cv_strategy = str(cv_config.get("strategy", "timeseries")).lower()
     n_splits = int(cv_config.get("n_splits", 5))
     cv_seed = int(cv_config.get("random_state", random_state))
@@ -113,6 +120,7 @@ def main():
     tuning_splits = int(tuning_config.get("n_splits", n_splits))
     search_spaces = tuning_config.get("search_spaces", {})
 
+    # Reuse outer splitter when inner CV matches split count and seed; otherwise build a dedicated splitter
     if tuning_splits == n_splits and tuning_seed == cv_seed:
         inner_cv = cv_splitter
     elif cv_strategy in {"timeseries", "tscv", "time_series"}:
@@ -122,7 +130,7 @@ def main():
     else:
         inner_cv = KFold(n_splits=tuning_splits, shuffle=True, random_state=tuning_seed)
 
-    # Global feature selection config (fallback if task-specific is missing)
+    # Global feature selection config acts as fallback when task-specific selection settings are omitted
     global_fs_config = config.get("feature_selection", {"enabled": False})
 
     # ==========================================
@@ -150,9 +158,8 @@ def main():
     clf_tuned_active = bool(tuning_enabled and search_space_clf)
     clf_study = None
 
-
-
     if clf_tuned_active:
+        # Use nested CV for an honest out-of-fold estimate, then tune once on full training data
         print(f"Running Optuna tuning for classification model ({model_type_clf}) with {n_trials} trials...")
         clf_fold_scores, clf_oof_preds = nested_cross_validate(
             pipeline=clf_pipeline,
@@ -199,7 +206,7 @@ def main():
     print("\n" + clf_cv_text)
     print("\n" + clf_oof_text)
 
-    # Save classification run to scoreboard CSV
+    # Record classification CV/tuning summary in the experiment scoreboard
     clf_score_row = build_score_row(
         run_id=run_id,
         task="classification",
@@ -217,11 +224,11 @@ def main():
     save_scores(scoreboard_path, clf_score_row)
     print(f"Saved classification scores to '{scoreboard_path}'.")
 
-    # Fit final classification model once
+    # Fit final classification pipeline on all training rows before serializing and saving run details
     print("Fitting final classification model on full training set...")
     final_clf_pipeline.fit(X_train_clf, y_train_clf)
 
-    # Save fitted classification model
+    # Clear pipeline cache reference before serializing to disk
     clf_model_path = output_cfg.get("clf_model_path", "models/clf_model.joblib")
     os.makedirs(os.path.dirname(clf_model_path) or ".", exist_ok=True)
     if hasattr(final_clf_pipeline, "set_params"):
@@ -231,7 +238,7 @@ def main():
             pass
     joblib.dump(final_clf_pipeline, clf_model_path)
 
-    # Save classification run with pipeline and feature names AFTER fitting
+    # Save full text report after fitting so selected feature masks are available
     save_run(
         "results",
         config,
@@ -247,7 +254,7 @@ def main():
         else final_clf_pipeline.predict(X_test_clf)
     )
 
-    # Apply standard 0.50 decision threshold
+    # Convert predicted probabilities into binary repeat-purchase decisions at 0.50
     test_preds_clf_binary = (test_preds_clf_prob >= 0.50).astype(int)
     print("Test classification predictions generated using threshold: 0.50")
 
@@ -267,6 +274,7 @@ def main():
         selection_config=reg_sel_cfg,
     )
 
+    # Train stage-2 regression exclusively on repeat buyers (`repeat_purchase_90d == 1`)
     repeat_mask = y_train_clf == 1
     X_train_reg_filtered = X_train_reg[repeat_mask]
     y_train_reg_filtered = y_train_reg[repeat_mask]
@@ -336,7 +344,7 @@ def main():
         print("\n" + reg_cv_text)
         print("\n" + reg_oof_text)
 
-        # Save regression run to scoreboard CSV
+        # Record regression CV/tuning summary in the experiment scoreboard
         reg_score_row = build_score_row(
             run_id=run_id,
             task="regression",
@@ -354,11 +362,11 @@ def main():
         save_scores(scoreboard_path, reg_score_row)
         print(f"Saved regression scores to '{scoreboard_path}'.")
 
-        # Fit final regression model first so selector attributes (support_) are populated
+        # Fit final regression pipeline on repeat buyers before saving artifacts
         print("Fitting final regression model on repeat buyers...")
         final_reg_pipeline.fit(X_train_reg_filtered, y_train_reg_filtered)
 
-        # Save fitted regression model
+        # Save fitted regression pipeline to disk
         reg_model_path = output_cfg.get("reg_model_path", "models/reg_model.joblib")
         os.makedirs(os.path.dirname(reg_model_path) or ".", exist_ok=True)
         if hasattr(final_reg_pipeline, "set_params"):
@@ -368,7 +376,7 @@ def main():
                 pass
         joblib.dump(final_reg_pipeline, reg_model_path)
 
-        # Save regression run with pipeline and feature names AFTER fitting
+        # Save regression report after fitting so selector attributes are available
         save_run(
             "results",
             config,
@@ -378,6 +386,7 @@ def main():
             feature_names=X_train_reg_filtered.columns.tolist(),
         )
 
+        # Clip negative spend predictions and gate by predicted repeat-buyer status
         raw_spend_preds = final_reg_pipeline.predict(X_test_reg)
         clipped_spend_preds = np.clip(raw_spend_preds, 0.0, None)
         test_preds_reg = clipped_spend_preds * test_preds_clf_binary
@@ -403,6 +412,7 @@ def main():
         id_col=id_col,
     )
 
+    # Export combined two-stage predictions (classification decision and expected 90d spend)
     os.makedirs(os.path.dirname(reg_pred_path) or ".", exist_ok=True)
     pd.DataFrame({
         id_col: test_ids,
