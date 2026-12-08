@@ -6,12 +6,12 @@ A two-stage machine learning pipeline and interactive Streamlit application desi
 
 ## Group Information
 
-| Member Name | Student ID | Role / Responsibilities |
+| Member Name | Student ID | Email |
 | :--- | :--- | :--- |
-| Darija Avramoska | 20260488 | Data Understanding & Preparation |
-| Gonçalo Mealha| 20260565 | Modeling, Tuning & Evaluation |
-| Lara Monteiro | 20260496 | Explainability & Streamlit App |
-| Lucas Rocha | 20260526 | Explainability & Streamlit App |
+| Darija Avramoska | 20260488 | 20260488@novaims.unl.pt |
+| Gonçalo Mealha| 20260565 | 20260565@novaims.unl.pt |
+| Lara Monteiro | 20260496 | 20260496@novaims.unl.pt |
+| Lucas Rocha | 20260526 | 20260526@novaims.unl.pt |
 
 ---
 
