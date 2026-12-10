@@ -1,181 +1,326 @@
-from datetime import datetime
-from pathlib import Path
-
-import joblib
+import os
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import shap
-import yaml
 from lime.lime_tabular import LimeTabularExplainer
 
-from src.data import load_datasets
-from src.preparation import DataPreparation
-from src.preprocessing import split_features_target
 
-
-def get_names(pipeline, X: pd.DataFrame) -> list[str]:
-    """Extract post-preprocessing feature names if available, falling back to raw column names."""
-    try:
-        # Exclude the final estimator step so names match transformed feature columns
-        return list(pipeline[:-1].get_feature_names_out(X.columns))
-    except Exception:
-        return list(X.columns)
-
-
-def transform_X(pipeline, X: pd.DataFrame) -> np.ndarray:
-    """Transform a feature DataFrame through all pipeline steps prior to the final model."""
-    arr = pipeline[:-1].transform(X)
-    # Convert sparse matrices (e.g., from one-hot encoding) to dense arrays for SHAP/LIME
-    if hasattr(arr, "toarray"):
-        arr = arr.toarray()
-    return np.asarray(arr, dtype=float)
-
-
-def top_shap(pipeline, X: pd.DataFrame, is_clf: bool, n_samples: int = 200, seed: int = 42) -> pd.DataFrame:
-    """Compute global feature importance as mean |SHAP| and return the top 10 features."""
-    # Subsample rows to keep SHAP runtime practical while preserving reproducibility
-    X_sub = X.sample(min(len(X), n_samples), random_state=seed)
-    X_trans = transform_X(pipeline, X_sub)
-    names = get_names(pipeline, X_sub)
-    model = pipeline.steps[-1][1]
-
-    # Wrap model output to return positive-class probabilities for classification or 1D spend for regression
-    fn = (lambda a: model.predict_proba(a)[:, 1]) if is_clf else (lambda a: np.asarray(model.predict(a)).ravel())
-    values = shap.Explainer(fn, X_trans[: min(len(X_trans), 100)])(X_trans).values
-
-    # Select class-1 slice if SHAP returns multi-class outputs
-    if values.ndim == 3:
-        values = values[:, :, 1 if is_clf and values.shape[2] > 1 else 0]
-
+def input_columns(preprocessing_config: dict) -> list:
+    """The original columns the pipeline uses: numeric, categorical and the missingness flags."""
     return (
-        pd.DataFrame({"feature": names, "mean_abs_shap": np.abs(values).mean(axis=0)})
-        .sort_values("mean_abs_shap", ascending=False)
-        .head(10)
-        .reset_index(drop=True)
+        preprocessing_config["numeric_features"]
+        + preprocessing_config["categorical_features"]
+        + [f"{c}_was_missing" for c in preprocessing_config.get("mnar_indicator_sources", [])]
     )
 
 
-def explain_single_row_lime(
-    pipeline,
-    X_bg: pd.DataFrame,
-    row_df: pd.DataFrame,
-    task_type: str = "classification",
-    num_features: int = 8,
-    random_state: int = 42,
-) -> list[tuple[str, float]]:
-    """Generate local LIME feature weights for a single observation using a background dataset."""
-    X_bg_trans = transform_X(pipeline, X_bg)
-    row_trans = transform_X(pipeline, row_df)[0]
-    names = get_names(pipeline, X_bg)
-    model = pipeline.steps[-1][1]
+def model_input(pipeline, X: pd.DataFrame) -> pd.DataFrame:
+    """The rows as the model receives them (every step before the model applied), with readable names."""
+    names = [name.split("__", 1)[-1] for name in pipeline[:-1].get_feature_names_out()]
+    return pd.DataFrame(pipeline[:-1].transform(X), columns=names, index=X.index)
 
-    is_clf = task_type == "classification"
-    explainer = LimeTabularExplainer(
-        X_bg_trans,
-        feature_names=names,
-        mode="classification" if is_clf else "regression",
+
+def _is_regression(mode: str) -> bool:
+    return str(mode).lower() == "regression"
+
+
+def shap_explanation(
+    pipeline,
+    X,
+    X_background,
+    n_background: int = 100,
+    random_state=None,
+    mode: str = "classification",
+) -> shap.Explanation:
+    """
+    SHAP values for `X`:
+- classification: probability of the positive class (`base + contributions = probability`).
+- regression: predicted target value (`base + contributions = prediction`).
+    """
+    is_reg = _is_regression(mode)
+    Z = model_input(pipeline, X)
+    background = model_input(
+        pipeline,
+        X_background.sample(min(n_background, len(X_background)), random_state=random_state),
+    )
+    model = pipeline[-1]
+
+    if is_reg:
+        try:
+            explanation = shap.TreeExplainer(model, data=background, model_output="raw")(Z)
+        except Exception:
+            explainer = shap.Explainer(
+                model.predict,
+                background.to_numpy(),
+                feature_names=list(Z.columns),
+                seed=random_state,
+            )
+            explanation = explainer(Z.to_numpy())
+        if explanation.values.ndim == 3:
+            explanation = explanation[:, :, 0]
+        return explanation
+
+    try:
+        explanation = shap.TreeExplainer(model, data=background, model_output="probability")(Z)
+    except Exception:
+        explainer = shap.Explainer(
+            lambda z: model.predict_proba(z)[:, 1],
+            background.to_numpy(),
+            feature_names=list(Z.columns),
+            seed=random_state,
+        )
+        explanation = explainer(Z.to_numpy())
+    if explanation.values.ndim == 3:
+        explanation = explanation[:, :, 1]
+    return explanation
+
+
+def lime_explanations(
+    pipeline,
+    X_background,
+    X_rows,
+    preprocessing_config: dict,
+    num_features: int = 5,
+    random_state=None,
+    mode: str = "classification",
+) -> list:
+    """
+    One LIME explanation per row of `X_rows`, in the original columns, for either
+    classification (`mode="classification"`) or regression (`mode="regression"`).
+    """
+    is_reg = _is_regression(mode)
+    columns = [c for c in input_columns(preprocessing_config) if c in X_background.columns and c in X_rows.columns]
+    categorical = [c for c in preprocessing_config.get("categorical_features", []) if c in columns]
+
+    categories = {}
+    modes = {}
+    for c in categorical:
+        cats = list(pd.Categorical(X_background[c].dropna()).categories)
+        categories[c] = cats if cats else ["missing"]
+        m = X_background[c].dropna().mode()
+        modes[c] = m.iloc[0] if not m.empty else categories[c][0]
+
+    medians = X_background[columns].median(numeric_only=True)
+
+    def encode(X):
+        out = X[columns].copy()
+        for c in categorical:
+            mapping = {v: i for i, v in enumerate(categories[c])}
+            out[c] = out[c].fillna(modes[c]).map(mapping).fillna(0)
+        return out.fillna(medians).fillna(0).to_numpy(dtype=float)
+
+    def predict_fn(rows):
+        X = pd.DataFrame(rows, columns=columns)
+        for c in categorical:
+            cats = categories[c]
+            X[c] = [cats[max(0, min(len(cats) - 1, int(round(code))))] for code in X[c]]
+        if is_reg:
+            return pipeline.predict(X)
+        return pipeline.predict_proba(X)
+
+    explainer_kwargs = dict(
+        feature_names=columns,
+        mode="regression" if is_reg else "classification",
+        categorical_features=[columns.index(c) for c in categorical],
+        categorical_names={columns.index(c): categories[c] for c in categorical},
         random_state=random_state,
     )
-    exp = explainer.explain_instance(
-        row_trans,
-        model.predict_proba if is_clf else model.predict,
-        num_features=num_features,
+    if not is_reg:
+        explainer_kwargs["class_names"] = ["no", "yes"]
+
+    explainer = LimeTabularExplainer(encode(X_background), **explainer_kwargs)
+    return [explainer.explain_instance(row, predict_fn, num_features=num_features) for row in encode(X_rows)]
+
+
+def plot_person(
+    row_id,
+    prediction_value: float,
+    base_value: float,
+    contributions: pd.Series,
+    values: pd.Series,
+    lime,
+    path: str,
+    max_features: int = 8,
+    mode: str = "classification",
+) -> None:
+    """
+    Saves one person's SHAP contributions and LIME weights side by side.
+    """
+    is_reg = _is_regression(mode)
+    top = contributions.reindex(contributions.abs().sort_values(ascending=False).index)[:max_features][::-1]
+    top.index = [f"{name} = {values[name]}" for name in top.index]
+    rules = pd.Series(dict(lime.as_list()))[::-1]
+    fig, (left, right) = plt.subplots(1, 2, figsize=(14, 0.45 * max(len(top), len(rules)) + 2.0))
+
+    fmt = "%+.2f" if is_reg else "%+.3f"
+    val_spec = ".2f"
+
+    bars = left.barh(top.index, top.values, color=np.where(top.values > 0, "#d6336c", "#2a78d6"))
+    left.bar_label(bars, fmt=fmt, padding=3)
+    left.axvline(0, color="grey", linewidth=0.8)
+    left.set_xlabel("contribution to the prediction" if is_reg else "contribution to the probability")
+    left.set_title(
+        f"SHAP: average {float(base_value):{val_spec}} -> this person {float(prediction_value):{val_spec}}"
     )
 
-    if is_clf:
-        # Use positive class (index 1) when binary/multi-class probabilities are available
-        label_idx = 1 if hasattr(model, "classes_") and len(model.classes_) > 1 else 0
-        return exp.as_list(label=label_idx)
-    return exp.as_list()
+    bars = right.barh(rules.index, rules.values, color=np.where(rules.values > 0, "#2f9e44", "#e03131"))
+    right.bar_label(bars, fmt=fmt, padding=3)
+    right.axvline(0, color="grey", linewidth=0.8)
+    right.set_xlabel("weight in LIME's local linear model")
+    right.set_title(f"LIME: local model {float(lime.local_pred[0]):{val_spec}} , fidelity R2 {lime.score:.2f}")
+
+    for ax in (left, right):
+        ax.margins(x=0.25)
+    fig.suptitle(
+        f"Row {row_id}: predicted spend {float(prediction_value):,.2f}"
+        if is_reg
+        else f"Row {row_id}: probability {float(prediction_value):.2f}",
+        fontweight="bold",
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    fig.savefig(path, dpi=150, bbox_inches="tight", pad_inches=0.2)
+    plt.close(fig)
 
 
-def sample_lime(
+def explain_global(pipeline, X, y, cv, config: dict, out_dir: str, mode: str = "classification") -> str:
+    """
+    Saves global SHAP explanations (bar and beeswarm plots) of the fitted pipeline to `out_dir`
+    and returns a summary table of mean |SHAP|.
+    """
+    is_reg = _is_regression(mode)
+    explain_config = config["explain"]
+    seed = explain_config.get("random_state")
+    os.makedirs(out_dir, exist_ok=True)
+
+    sample = X.sample(min(explain_config.get("n_rows", 1000), len(X)), random_state=seed)
+    explanation = shap_explanation(
+        pipeline,
+        sample,
+        X,
+        explain_config.get("n_background", 100),
+        seed,
+        mode=mode,
+    )
+    mean_abs_shap = (
+        pd.Series(np.abs(explanation.values).mean(axis=0), index=explanation.feature_names)
+        .sort_values(ascending=False)
+    )
+
+    for name, plot in [("shap_bar", shap.plots.bar), ("shap_beeswarm", shap.plots.beeswarm)]:
+        plot(explanation, max_display=15, show=False)
+        plt.tight_layout()
+        plt.savefig(os.path.join(out_dir, f"{name}.png"), dpi=150, bbox_inches="tight", pad_inches=0.2)
+        plt.close("all")
+
+    task_label = "regression" if is_reg else "classification"
+    unit_label = "change in the predicted spend" if is_reg else "change in the probability"
+    table = mean_abs_shap.to_frame(name="mean_abs_shap")
+    return (
+        f"\nGlobal SHAP explanations ({task_label}) of the final model\n"
+        f"mean |SHAP|: average {unit_label}, on {len(sample)} training rows.\n"
+        + table.to_string(float_format=lambda v: f"{v:.4f}")
+        + f"\nPlots: {out_dir} (shap_bar.png, shap_beeswarm.png)\n"
+    )
+
+
+def explain_rows(
     pipeline,
-    X_bg: pd.DataFrame,
-    task_type: str = "classification",
-    n_rows: int = 3,
-    num_features: int = 8,
-    seed: int = 42,
-) -> pd.DataFrame:
-    """Sample observations from X_bg and collect local LIME rules and weights into a DataFrame."""
-    if len(X_bg) == 0:
-        return pd.DataFrame(columns=["instance_position", "original_index", "feature_rule", "weight"])
+    X,
+    rows: pd.DataFrame,
+    config: dict,
+    out_dir: str,
+    mode: str = "classification",
+) -> str:
+    """
+    Explains each row of `rows` (its index names the files) with SHAP and LIME plots saved to `out_dir`,
+    and returns a report with both explanations. `X` gives the background.
+    """
+    if rows.empty:
+        return ""
+    is_reg = _is_regression(mode)
+    explain_config = config["explain"]
+    seed = explain_config.get("random_state")
+    os.makedirs(out_dir, exist_ok=True)
 
-    # Randomly sample rows with a fixed seed to inspect diverse customer profiles reproducibly
-    X_sampled = X_bg.sample(n=min(len(X_bg), n_rows), random_state=seed)
-    rows = []
-    for pos, (orig_idx, _) in enumerate(X_sampled.iterrows()):
-        pairs = explain_single_row_lime(
-            pipeline=pipeline,
-            X_bg=X_bg,
-            row_df=X_sampled.iloc[[pos]],
-            task_type=task_type,
-            num_features=num_features,
-            random_state=seed,
+    explanation = shap_explanation(
+        pipeline,
+        rows,
+        X,
+        explain_config.get("n_background", 100),
+        seed,
+        mode=mode,
+    )
+    limes = lime_explanations(
+        pipeline,
+        X,
+        rows,
+        config["preprocessing"],
+        explain_config.get("lime_num_features", 5),
+        seed,
+        mode=mode,
+    )
+
+    if is_reg:
+        predictions = pipeline.predict(rows)
+        header = "\nLocal explanations (predicted spend)\n"
+    else:
+        predictions = pipeline.predict_proba(rows)[:, 1]
+        header = "\nLocal explanations (probability of the positive class)\n"
+
+    report = header
+    for i, (row_id, lime) in enumerate(zip(rows.index, limes)):
+        person = explanation[i]
+        person.data = np.array(
+            [rows.iloc[i].get(name, value) for name, value in zip(person.feature_names, person.data)],
+            dtype=object,
         )
-        for rule, weight in pairs:
-            rows.append({
-                "instance_position": pos,
-                "original_index": orig_idx,
-                "feature_rule": rule,
-                "weight": float(weight),
-            })
+        shap.plots.waterfall(person, max_display=10, show=False)
+        plt.tight_layout()
+        plt.savefig(
+            os.path.join(out_dir, f"shap_waterfall_{row_id}.png"),
+            dpi=150,
+            bbox_inches="tight",
+            pad_inches=0.2,
+        )
+        plt.close("all")
 
-    return pd.DataFrame(rows)
+        lime.as_pyplot_figure()
+        plt.tight_layout()
+        plt.savefig(
+            os.path.join(out_dir, f"lime_{row_id}.png"),
+            dpi=150,
+            bbox_inches="tight",
+            pad_inches=0.2,
+        )
+        plt.close("all")
 
+        contributions = pd.Series(explanation.values[i], index=explanation.feature_names)
+        plot_person(
+            row_id,
+            predictions[i],
+            explanation.base_values[i],
+            contributions,
+            pd.Series(person.data, index=person.feature_names),
+            lime,
+            os.path.join(out_dir, f"person_{row_id}.png"),
+            mode=mode,
+        )
+        top = contributions.reindex(contributions.abs().sort_values(ascending=False).index)[:5]
+        if is_reg:
+            pred_line = f"\nRow {row_id}: predicted spend {predictions[i]:.2f}\n"
+            shap_line = f"  SHAP (base {explanation.base_values[i]:.2f} + contributions = prediction):\n"
+            val_fmt = "+.2f"
+        else:
+            pred_line = f"\nRow {row_id}: probability {predictions[i]:.3f}\n"
+            shap_line = f"  SHAP (base {explanation.base_values[i]:.3f} + contributions = probability):\n"
+            val_fmt = "+.3f"
 
-def main(config_path: str = "config.yaml", out_dir: str = "results/explainability"):
-    """Load saved models and prepared data, compute SHAP and LIME summaries, and write the report."""
-    with open(config_path, "r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
-
-    out_cfg = cfg.get("output", {})
-    prep_cfg = cfg["preparation"]
-    seed = cfg.get("tuning", {}).get("random_state", 42)
-
-    # Load fitted two-stage pipelines produced by main.py
-    clf_pipe = joblib.load(out_cfg.get("clf_model_path", "models/clf_model.joblib"))
-    reg_pipe = joblib.load(out_cfg.get("reg_model_path", "models/reg_model.joblib"))
-
-    # Load raw datasets and apply the same preparation and chronological ordering used in training
-    df_raw, _ = load_datasets(cfg)
-    df = DataPreparation(cfg).fit_transform(df_raw)
-    date_col = prep_cfg.get("date_column", "purchase_date")
-    if date_col in df.columns:
-        df = df.sort_values(by=date_col).reset_index(drop=True)
-
-    # Split features/targets per stage; regression background is restricted to repeat buyers
-    X_clf, y_clf, _ = split_features_target(df, prep_cfg, prep_cfg["target_classification"])
-    X_reg_all, _, _ = split_features_target(df, prep_cfg, prep_cfg["target_regression"])
-    X_reg = X_reg_all[y_clf == 1]
-
-    lines = [
-        f"Explainability Report - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        "=" * 65,
-        "",
-        "[1. CLASSIFICATION - repeat_purchase_90d]",
-        "Top 10 features by mean |SHAP| (classification):",
-        top_shap(clf_pipe, X_clf, is_clf=True, seed=seed).to_string(index=False),
-        "",
-        "Sample LIME local weights (classification):",
-        sample_lime(clf_pipe, X_clf, task_type="classification", seed=seed).to_string(index=False),
-        "",
-        "[2. REGRESSION - spend_next_90d (repeat buyers)]",
-        "Top 10 features by mean |SHAP| (regression):",
-        top_shap(reg_pipe, X_reg, is_clf=False, seed=seed).to_string(index=False),
-        "",
-        "Sample LIME local weights (regression):",
-        sample_lime(reg_pipe, X_reg, task_type="regression", seed=seed).to_string(index=False),
-        "",
-    ]
-
-    # Save text summary to the configured explainability output directory
-    out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    summary_file = out_path / "explainability_summary.txt"
-    summary_file.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Saved: {summary_file}")
-
-
-if __name__ == "__main__":
-    main()
+        report += (
+            pred_line
+            + shap_line
+            + "".join(f"    {name:<30s} {value:{val_fmt}}\n" for name, value in top.items())
+            + f"  LIME (local linear model, fidelity R2 {lime.score:.2f}):\n"
+            + "".join(f"    {rule:<30s} {weight:{val_fmt}}\n" for rule, weight in lime.as_list())
+        )
+    return report + f"\nPlots: {out_dir} (person_<id>.png: SHAP and LIME side by side)\n"

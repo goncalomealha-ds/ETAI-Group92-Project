@@ -4,6 +4,7 @@ and locally explain predictions for a new purchase/customer.
 """
 
 from pathlib import Path
+import inspect
 import joblib
 import matplotlib.pyplot as plt
 import numpy as np
@@ -12,7 +13,7 @@ import streamlit as st
 import yaml
 
 from src.data import load_datasets
-from src.explainability import explain_single_row_lime
+from src.explainability import lime_explanations
 from src.preparation import DataPreparation
 from src.preprocessing import split_features_target
 
@@ -98,8 +99,35 @@ def _get_latest_customer_row(df: pd.DataFrame, customer_id_col: str, cust_id, da
     return matches.iloc[[-1]].copy()
 
 
-def _plot_lime_weights(weights: list[tuple[str, float]], title: str):
+def _get_lime_explanation(
+    pipeline,
+    X_bg: pd.DataFrame,
+    row_df: pd.DataFrame,
+    preprocessing_config: dict,
+    num_features: int,
+    random_state,
+    mode: str = "classification",
+):
+    """Compute a LIME explanation for a single row using `lime_explanations`."""
+    kwargs = {}
+    if "mode" in inspect.signature(lime_explanations).parameters:
+        kwargs["mode"] = mode
+
+    exps = lime_explanations(
+        pipeline=pipeline,
+        X_background=X_bg,
+        X_rows=row_df,
+        preprocessing_config=preprocessing_config,
+        num_features=num_features,
+        random_state=random_state,
+        **kwargs,
+    )
+    return exps[0]
+
+
+def _plot_lime_explanation(lime_exp, title: str):
     """Render a horizontal bar chart of local LIME feature weights (positive in green, negative in red)."""
+    weights = lime_exp.as_list()
     # Reverse order so the highest-magnitude rules appear at the top of the horizontal bar chart
     labels = [w[0] for w in weights][::-1]
     vals = [w[1] for w in weights][::-1]
@@ -108,8 +136,8 @@ def _plot_lime_weights(weights: list[tuple[str, float]], title: str):
     fig, ax = plt.subplots(figsize=(7, 3.8))
     ax.barh(labels, vals, color=colors)
     ax.axvline(0, color="#444444", linewidth=0.9)
-    ax.set_title(title, fontsize=11, fontweight="bold")
-    ax.set_xlabel("Local contribution weight (LIME)")
+    ax.set_title(f"{title} (fidelity R²: {lime_exp.score:.2f})", fontsize=11, fontweight="bold")
+    ax.set_xlabel("Weight in LIME's local linear model")
     plt.tight_layout()
     return fig
 
@@ -139,7 +167,10 @@ def main():
 
     prep_cfg = config["preparation"]
     preproc_cfg = config["preprocessing"]
-    seed = config.get("tuning", {}).get("random_state", 42)
+    seed = config.get("explain", {}).get(
+        "random_state",
+        config.get("tuning", {}).get("random_state", 42),
+    )
     date_col = prep_cfg.get("date_column", "purchase_date")
     customer_id_col = prep_cfg.get("customer_id_column", "customer_id")
     numeric_features = preproc_cfg.get("numeric_features", [])
@@ -211,7 +242,13 @@ def main():
             step=0.05,
         )
         show_lime = st.checkbox("Show local explanation (LIME)", value=True)
-        lime_features = st.slider("Number of LIME features", min_value=4, max_value=12, value=8)
+        default_lime_feats = int(config.get("explain", {}).get("lime_num_features", 5))
+        lime_features = st.slider(
+            "Number of LIME features",
+            min_value=3,
+            max_value=12,
+            value=max(3, min(12, default_lime_feats)),
+        )
 
     # Resolve positional index in `ref_df` even when `base_row_raw` comes from a filtered subset
     base_row_pos = base_row_raw.index[0]
@@ -404,32 +441,37 @@ def main():
 
             with col_l1:
                 with st.spinner("Computing LIME explanation for repeat purchase..."):
-                    clf_weights = explain_single_row_lime(
+                    lime_clf = _get_lime_explanation(
                         pipeline=clf_model,
                         X_bg=X_train_clf,
                         row_df=X_new_clf,
-                        task_type="classification",
+                        preprocessing_config=preproc_cfg,
                         num_features=lime_features,
                         random_state=seed,
+                        mode="classification",
                     )
-                fig_clf = _plot_lime_weights(clf_weights, "Drivers for Repeat Purchase (repeat_purchase_90d)")
+                fig_clf = _plot_lime_explanation(lime_clf, "Drivers for Repeat Purchase (repeat_purchase_90d)")
                 st.pyplot(fig_clf)
                 plt.close(fig_clf)
 
             with col_l2:
                 if len(X_train_reg_repeat) > 0:
-                    with st.spinner("Computing LIME explanation for spend..."):
-                        reg_weights = explain_single_row_lime(
-                            pipeline=reg_model,
-                            X_bg=X_train_reg_repeat,
-                            row_df=X_new_reg,
-                            task_type="regression",
-                            num_features=lime_features,
-                            random_state=seed,
-                        )
-                    fig_reg = _plot_lime_weights(reg_weights, "Drivers for Spend (spend_next_90d)")
-                    st.pyplot(fig_reg)
-                    plt.close(fig_reg)
+                    try:
+                        with st.spinner("Computing LIME explanation for spend..."):
+                            lime_reg = _get_lime_explanation(
+                                pipeline=reg_model,
+                                X_bg=X_train_reg_repeat,
+                                row_df=X_new_reg,
+                                preprocessing_config=preproc_cfg,
+                                num_features=lime_features,
+                                random_state=seed,
+                                mode="regression",
+                            )
+                        fig_reg = _plot_lime_explanation(lime_reg, "Drivers for Spend (spend_next_90d)")
+                        st.pyplot(fig_reg)
+                        plt.close(fig_reg)
+                    except Exception as exc:
+                        st.info(f"LIME for regression skipped ({exc}).")
 
 
 if __name__ == "__main__":

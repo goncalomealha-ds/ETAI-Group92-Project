@@ -14,10 +14,10 @@ from sklearn.feature_selection import SelectorMixin
 from sklearn.linear_model import Lasso
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.random_projection import SparseRandomProjection
 from sklearn.tree import DecisionTreeRegressor
 from sklearn.utils.validation import check_is_fitted
 from xgboost import XGBRegressor
-from sklearn.random_projection import SparseRandomProjection
 
 from src.preprocessing import build_preprocessor
 
@@ -34,7 +34,8 @@ def adaboost_regressor(max_depth: int = 3, random_state=None, **params):
 def oblique_random_forest_regressor(
     n_estimators: int = 100,
     n_components: int = 9,
-    max_depth: int | None = None,
+    max_depth: int | None = 5,
+    min_samples_leaf: int = 25,
     max_features="sqrt",
     random_state=None,
     **params,
@@ -43,7 +44,6 @@ def oblique_random_forest_regressor(
     Oblique Random Forest Regressor: BaggingRegressor over pipelines of
     SparseRandomProjection followed by DecisionTreeRegressor.
     """
-    # Project features into random linear combinations before splitting in the decision tree
     base_estimator = Pipeline(
         steps=[
             ("project", SparseRandomProjection(n_components=n_components, random_state=random_state)),
@@ -51,6 +51,7 @@ def oblique_random_forest_regressor(
                 "tree",
                 DecisionTreeRegressor(
                     max_depth=max_depth,
+                    min_samples_leaf=min_samples_leaf,
                     max_features=max_features,
                     random_state=random_state,
                 ),
@@ -65,7 +66,6 @@ def oblique_random_forest_regressor(
     )
 
 
-# Registry mapping regressor names in config to estimator factories/classes
 _REGRESSORS = {
     "dummy": DummyRegressor,
     "decision_tree": DecisionTreeRegressor,
@@ -83,14 +83,12 @@ def build_regressor(regression_config: dict):
     Builds a regressor instance from a model config or 'regression' configuration dictionary.
     Supports fallback to 'model' for compatibility.
     """
-    # Accept either a direct model dict or an outer config dict containing 'regression'/'model'
     if "type" in regression_config:
         model_config = regression_config
     else:
         model_config = regression_config.get("regression", regression_config.get("model", {}))
 
     model_type = model_config.get("type", "dummy")
-    # Copy parameters so downstream calls do not mutate the config dictionary
     params = dict(model_config.get("params") or {})
 
     if model_type not in _REGRESSORS:
@@ -103,7 +101,7 @@ class RegressionVoteSelector(SelectorMixin, BaseEstimator):
     """
     Feature selector adapted for regression tasks, combining Random Forest,
     Gradient Boosting, and L1 Regularization (Lasso) importances/coefficients.
-    Includes feature scaling for Lasso to prevent convergence warnings.
+    Includes feature and target scaling for Lasso to prevent convergence warnings.
     """
 
     votes_: np.ndarray
@@ -114,33 +112,43 @@ class RegressionVoteSelector(SelectorMixin, BaseEstimator):
         self.random_state = random_state
 
     def fit(self, X, y):
-        # 1. Scale data temporarily to guarantee Lasso converges without warnings
-        scaler = StandardScaler()
-        X_scaled = scaler.fit_transform(X)
+        # Scale both X and y temporarily so Lasso converges cleanly even with large spend values
+        x_scaler = StandardScaler()
+        y_scaler = StandardScaler()
+        X_scaled = x_scaler.fit_transform(X)
+        y_arr = np.asarray(y, dtype=float)
+        y_scaled = y_scaler.fit_transform(y_arr.reshape(-1, 1)).ravel()
 
-        # 2. Train support models on training-fold data only (trees on unscaled X, Lasso on scaled X)
         forest = RandomForestRegressor(
             n_estimators=200,
-            min_samples_leaf=20,
+            max_depth=6,
+            min_samples_leaf=25,
             random_state=self.random_state,
             n_jobs=-1,
-        ).fit(X, y)
+        ).fit(X, y_arr)
 
-        booster = GradientBoostingRegressor(random_state=self.random_state).fit(X, y)
+        booster = GradientBoostingRegressor(
+            max_depth=3,
+            min_samples_leaf=25,
+            random_state=self.random_state,
+        ).fit(X, y_arr)
 
-        lasso = Lasso(alpha=0.01, max_iter=20000, random_state=self.random_state).fit(X_scaled, y)
+        lasso = Lasso(
+            alpha=0.05,
+            max_iter=30000,
+            tol=1e-3,
+            random_state=self.random_state,
+        ).fit(X_scaled, y_scaled)
 
-        # Aggregate votes across above-average tree importances and non-zero Lasso coefficients
         self.votes_ = (
             (forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
             + (booster.feature_importances_ > booster.feature_importances_.mean()).astype(int)
-            + (np.abs(lasso.coef_) > 1e-8).astype(int)
+            + (np.abs(lasso.coef_) > 1e-6).astype(int)
         )
         self.support_ = self.votes_ >= self.min_votes
         return self
 
     def _get_support_mask(self):
-        # Ensure fit() has been executed before querying selected features
         check_is_fitted(self, "support_")
         return self.support_
 
@@ -156,11 +164,9 @@ def build_regression_pipeline(
     """
     steps = []
 
-    # 1. Add Preprocessing step
     preprocessor = build_preprocessor(preprocessing_config)
     steps.append(("preprocessor", preprocessor))
 
-    # 2. Add Feature Selection step if enabled in config
     if selection_config and selection_config.get("enabled", False):
         nested_params = selection_config.get("params") or {}
         min_votes = selection_config.get("min_votes", nested_params.get("min_votes", 2))
@@ -168,7 +174,6 @@ def build_regression_pipeline(
         selector = RegressionVoteSelector(min_votes=min_votes, random_state=random_state)
         steps.append(("select", selector))
 
-    # 3. Add Model step
     model = build_regressor(model_config)
     steps.append(("model", model))
 

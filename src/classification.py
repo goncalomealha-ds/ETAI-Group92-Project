@@ -1,8 +1,12 @@
 # Imports
 import numpy as np
 from sklearn.base import BaseEstimator
+from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import (
-    AdaBoostClassifier, BaggingClassifier, GradientBoostingClassifier, HistGradientBoostingClassifier,
+    AdaBoostClassifier,
+    BaggingClassifier,
+    GradientBoostingClassifier,
+    HistGradientBoostingClassifier,
     RandomForestClassifier,
 )
 from sklearn.feature_selection import SelectorMixin
@@ -11,12 +15,12 @@ from sklearn.naive_bayes import GaussianNB
 from sklearn.pipeline import Pipeline
 from sklearn.random_projection import SparseRandomProjection
 from sklearn.tree import DecisionTreeClassifier
-from xgboost import XGBClassifier
-from sklearn.dummy import DummyClassifier
 from sklearn.utils.validation import check_is_fitted
+from xgboost import XGBClassifier
 
-# Import the processor builder from preprocessing 
+# Import the processor builder from preprocessing
 from src.preprocessing import build_preprocessor
+
 
 def adaboost(max_depth: int = 1, **params):
     """Build an AdaBoost classifier using shallow decision trees as weak learners."""
@@ -25,8 +29,9 @@ def adaboost(max_depth: int = 1, **params):
 
 def oblique_random_forest(
     n_estimators: int = 100,
-    max_depth: int = 1,
-    n_components: int = 10,
+    max_depth: int = 4,
+    min_samples_leaf: int = 20,
+    n_components: int = 8,
     density="auto",
     random_state=None,
     n_jobs=None,
@@ -36,10 +41,14 @@ def oblique_random_forest(
     Build a bagged ensemble of oblique trees where each tree splits on sparse
     random linear combinations of features rather than single axis-aligned features.
     """
+    tree_params.setdefault("max_depth", max_depth)
+    tree_params.setdefault("min_samples_leaf", min_samples_leaf)
     tree_params.setdefault("max_features", "sqrt")
+    tree_params.setdefault("random_state", random_state)
+
     # Project features into random linear combinations before fitting the base tree
     oblique_tree = Pipeline([
-        ("project", SparseRandomProjection(n_components=n_components, density=density)),
+        ("project", SparseRandomProjection(n_components=n_components, density=density, random_state=random_state)),
         ("tree", DecisionTreeClassifier(**tree_params)),
     ])
     return BaggingClassifier(
@@ -91,19 +100,24 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         self.min_votes = min_votes
         self.random_state = random_state
 
-    # Keep sklearn's public fit(X, y) signature
     def fit(self, X, y):
         # Fit three diverse base estimators solely on training fold data to avoid leakage
         forest = RandomForestClassifier(
             n_estimators=200,
-            min_samples_leaf=20,
+            max_depth=6,
+            min_samples_leaf=25,
             random_state=self.random_state,
             n_jobs=-1,
         )
-        booster = GradientBoostingClassifier(random_state=self.random_state)
+        booster = GradientBoostingClassifier(
+            max_depth=3,
+            min_samples_leaf=25,
+            random_state=self.random_state,
+        )
         lasso = LogisticRegression(
             l1_ratio=1.0,
             C=0.01,
+            max_iter=2000,
             solver="liblinear",
             random_state=self.random_state,
         )
@@ -121,7 +135,6 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         return self
 
     def _get_support_mask(self):
-        # Ensure fit() has been called before returning the boolean feature mask
         check_is_fitted(self, "support_")
         return self.support_
 
@@ -139,11 +152,9 @@ def build_classification_pipeline(
     """
     steps = []
 
-    # 1. Add preprocessing step
     preprocessor = build_preprocessor(preprocessing_config)
     steps.append(("preprocessor", preprocessor))
 
-    # 2. Optionally add voting-based feature selection after preprocessing
     if selection_config and selection_config.get("enabled", False):
         nested_params = selection_config.get("params") or {}
         min_votes = selection_config.get("min_votes", nested_params.get("min_votes", 2))
@@ -151,7 +162,6 @@ def build_classification_pipeline(
         selector = VoteSelector(min_votes=min_votes, random_state=random_state)
         steps.append(("select", selector))
 
-    # 3. Add final classification estimator
     model = build_model(model_config)
     steps.append(("model", model))
 

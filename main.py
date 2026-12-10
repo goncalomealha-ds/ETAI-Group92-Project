@@ -21,7 +21,10 @@ from src.evaluate import (
     cv_report,
     oof_classification_report,
     oof_regression_report,
+    train_classification_report,
+    train_regression_report,
 )
+from src.explainability import explain_global, explain_rows
 from src.preparation import DataPreparation
 from src.preprocessing import split_features_target
 from src.regression import build_regression_pipeline as build_reg_pipeline
@@ -81,6 +84,7 @@ def main():
     prep_config = config["preprocessing"]
     prep_cfg = config["preparation"]
     output_cfg = config.get("output", {})
+    results_dir = output_cfg.get("results_dir", "results")
     scoreboard_path = output_cfg.get("scoreboard", "results/runs.csv")
 
     # 3. Split feature matrices, task targets, and auxiliary metadata for both pipeline stages
@@ -228,6 +232,9 @@ def main():
     print("Fitting final classification model on full training set...")
     final_clf_pipeline.fit(X_train_clf, y_train_clf)
 
+    clf_train_text = train_classification_report(final_clf_pipeline, X_train_clf, y_train_clf, threshold=0.50)
+    print("\n" + clf_train_text)
+
     # Clear pipeline cache reference before serializing to disk
     clf_model_path = output_cfg.get("clf_model_path", "models/clf_model.joblib")
     os.makedirs(os.path.dirname(clf_model_path) or ".", exist_ok=True)
@@ -238,15 +245,7 @@ def main():
             pass
     joblib.dump(final_clf_pipeline, clf_model_path)
 
-    # Save full text report after fitting so selected feature masks are available
-    save_run(
-        "results",
-        config,
-        f"{clf_cv_text}\n\n{clf_oof_text}",
-        task_name="classification",
-        pipeline=final_clf_pipeline,
-        feature_names=X_train_clf.columns.tolist(),
-    )
+    clf_report_text = f"{clf_cv_text}\n\n{clf_oof_text}\n\n{clf_train_text}"
 
     test_preds_clf_prob = (
         final_clf_pipeline.predict_proba(X_test_clf)[:, 1]
@@ -366,6 +365,9 @@ def main():
         print("Fitting final regression model on repeat buyers...")
         final_reg_pipeline.fit(X_train_reg_filtered, y_train_reg_filtered)
 
+        reg_train_text = train_regression_report(final_reg_pipeline, X_train_reg_filtered, y_train_reg_filtered)
+        print("\n" + reg_train_text)
+
         # Save fitted regression pipeline to disk
         reg_model_path = output_cfg.get("reg_model_path", "models/reg_model.joblib")
         os.makedirs(os.path.dirname(reg_model_path) or ".", exist_ok=True)
@@ -380,7 +382,7 @@ def main():
         save_run(
             "results",
             config,
-            f"{reg_cv_text}\n\n{reg_oof_text}",
+            f"{reg_cv_text}\n\n{reg_oof_text}\n\n{reg_train_text}",
             task_name="regression",
             pipeline=final_reg_pipeline,
             feature_names=X_train_reg_filtered.columns.tolist(),
@@ -398,9 +400,9 @@ def main():
     # 5. GENERATING TEST SUBMISSION
     # ==========================================
     print("\n=== 5. GENERATING TEST SUBMISSION ===")
-    os.makedirs("results", exist_ok=True)
+    os.makedirs(results_dir, exist_ok=True)
 
-    id_col = prep_cfg.get("id_column", "ID")
+    id_col = prep_cfg.get("id_column") or config.get("diagnostics", {}).get("id_column", "ID")
     test_ids = df_test_clean[id_col].values if id_col in df_test_clean.columns else range(len(X_test_clf))
     submission_path = output_cfg.get("submission_path", "results/sample_submission.csv")
     reg_pred_path = output_cfg.get("regression_predictions_path", "results/regression_predictions.csv")
@@ -442,6 +444,109 @@ def main():
             print("\n=== TOP REGRESSION MODELS ===")
             reg_top = summary_df[summary_df["task"] == "regression"].head(5)
             print(reg_top[display_cols].to_string(index=False) if not reg_top.empty else "No regression runs yet.")
+
+    # ==========================================
+    # 7. EXPLAINABILITY (SHAP & LIME)
+    # ==========================================
+    explain_config = config.get("explain", {})
+    if explain_config.get("enabled", False):
+        print("\n=== 7. MODEL EXPLAINABILITY (SHAP & LIME) ===")
+        explain_dir = os.path.join(results_dir, f"explain_{run_id}")
+
+        explain_runtime_cfg = {
+            **config,
+            "explain": {
+                **explain_config,
+                "random_state": explain_config.get("random_state", random_state),
+            },
+        }
+
+        global_text = explain_global(
+            final_clf_pipeline,
+            X_train_clf,
+            y_train_clf,
+            cv_splitter,
+            explain_runtime_cfg,
+            explain_dir,
+            mode="classification",
+        )
+        print(global_text)
+        clf_report_text += "\n" + global_text
+
+        id_series_train = (
+            df_train_clean[id_col]
+            if id_col in df_train_clean.columns
+            else extras_train_clf[id_col]
+        )
+
+        target_purchase_ids = explain_config.get("ids", [])
+        if target_purchase_ids:
+            idx_clf = [
+                i
+                for i in id_series_train[id_series_train.isin(target_purchase_ids)].index
+                if i in X_train_clf.index
+            ]
+            rows_to_explain_clf = X_train_clf.loc[idx_clf].copy()
+            rows_to_explain_clf.index = pd.Index(id_series_train.loc[idx_clf], name=id_col)
+
+            if not rows_to_explain_clf.empty:
+                local_text = explain_rows(
+                    final_clf_pipeline,
+                    X_train_clf,
+                    rows_to_explain_clf,
+                    explain_runtime_cfg,
+                    explain_dir,
+                    mode="classification",
+                )
+                print(local_text)
+                clf_report_text += "\n" + local_text
+            else:
+                print(
+                    f"No matching '{id_col}' found in training set for explain.ids: {target_purchase_ids}"
+                )
+
+        if len(y_train_reg_filtered) > 0:
+            reg_explain_dir = os.path.join(explain_dir, "regression")
+            reg_global_text = explain_global(
+                final_reg_pipeline,
+                X_train_reg_filtered,
+                y_train_reg_filtered,
+                cv_splitter,
+                explain_runtime_cfg,
+                reg_explain_dir,
+                mode="regression",
+            )
+            print(reg_global_text)
+
+            if target_purchase_ids:
+                idx_reg = [
+                    i
+                    for i in id_series_train[id_series_train.isin(target_purchase_ids)].index
+                    if i in X_train_reg_filtered.index
+                ]
+                rows_to_explain_reg = X_train_reg_filtered.loc[idx_reg].copy()
+                rows_to_explain_reg.index = pd.Index(id_series_train.loc[idx_reg], name=id_col)
+
+                if not rows_to_explain_reg.empty:
+                    reg_local_text = explain_rows(
+                        final_reg_pipeline,
+                        X_train_reg_filtered,
+                        rows_to_explain_reg,
+                        explain_runtime_cfg,
+                        reg_explain_dir,
+                        mode="regression",
+                    )
+                    print(reg_local_text)
+
+    # Save full classification report after fitting and explainability so all summaries are included
+    save_run(
+        results_dir,
+        config,
+        clf_report_text,
+        task_name="classification",
+        pipeline=final_clf_pipeline,
+        feature_names=X_train_clf.columns.tolist(),
+    )
 
     print("Pipeline execution completed successfully!")
 

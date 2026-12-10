@@ -90,45 +90,45 @@ Models are evaluated via out-of-fold cross-validation (`TimeSeriesSplit` across 
 - **Classification (`repeat_purchase_90d`):** Selected by **`f1`** (`0.5` decision threshold) and tracked alongside **`roc_auc`**, **`accuracy`**, **`precision`**, and **`recall`**.
 - **Regression (`spend_next_90d` on repeat buyers):** Selected by **`neg_root_mean_squared_error`** (reported as positive **RMSE**) and tracked alongside **MAE** and **$R^2$**.
 
-### Classification (`repeat_purchase_90d` — Selection Metric: `f1`)
+### Classification (`repeat_purchase_90d` — Selection Metric: `f1`) 
 
 | Model | Tuned | Feature Selection | CV F1 (Mean ± Std) | ROC-AUC | Accuracy | Precision | Recall |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression | No | `min_votes 2` | 0.7250 ± 0.0370 | 0.7850 | 0.7100 | 0.7710 | 0.6890 |
-| Logistic Regression | Yes | `min_votes 2` | 0.7422 ± 0.0206 | 0.7763 | 0.7093 | 0.7382 | 0.7482 |
-| Decision Tree | No | `min_votes 2` | 0.6160 ± 0.0360 | 0.5740 | 0.5790 | 0.6300 | 0.6040 |
-| Decision Tree | Yes | `min_votes 2` | 0.7333 ± 0.0128 | 0.7589 | 0.7054 | 0.7485 | 0.7230 |
-| Random Forest | No | `min_votes 2` | 0.7220 ± 0.0270 | 0.7490 | 0.6890 | 0.7260 | 0.7200 |
-| Random Forest | Yes | `min_votes 2` | 0.7500 ± 0.0185 | 0.7835 | 0.7142 | 0.7370 | 0.7656 |
-| Oblique Random Forest | No | `min_votes 2` | 0.7370 ± 0.0150 | 0.7650 | 0.6970 | 0.7210 | 0.7550 |
-| **Oblique Random Forest** | **Yes** | **`min_votes 2`** | **0.7500 ± 0.0239** | **0.7822** | **0.7000** | **0.7038** | **0.8038** |
-| AdaBoost | No | `min_votes 2` | 0.7330 ± 0.0220 | 0.7700 | 0.7040 | 0.7450 | 0.7270 |
-| AdaBoost | Yes | `min_votes 2` | 0.7340 ± 0.0171 | 0.7695 | 0.7017 | 0.7387 | 0.7331 |
-| Gradient Boosting | No | `min_votes 2` | 0.7070 ± 0.0170 | 0.7510 | 0.6820 | 0.7370 | 0.6850 |
-| Gradient Boosting | Yes | `min_votes 2` | 0.7369 ± 0.0174 | 0.7820 | 0.6963 | 0.7213 | 0.7611 |
-| HistGradientBoosting | No | `min_votes 2` | 0.7220 ± 0.0240 | 0.7560 | 0.6870 | 0.7220 | 0.7250 |
-| HistGradientBoosting | Yes | `min_votes 2` | 0.7405 ± 0.0225 | 0.7821 | 0.7073 | 0.7381 | 0.7468 |
-| XGBoost | No | `min_votes 2` | 0.7030 ± 0.0210 | 0.7330 | 0.6680 | 0.7070 | 0.7010 |
-| XGBoost | Yes | `min_votes 2` | 0.7382 ± 0.0191 | 0.7827 | 0.7050 | 0.7369 | 0.7431 |
+| Logistic Regression | No | `min_votes 2` | 0.731 ± 0.029 | 0.784 | 0.712 | 0.767 | 0.703 |
+| Logistic Regression | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Decision Tree | No | `min_votes 2` | 0.725 ± 0.026 | 0.752 | 0.697 | 0.739 | 0.713 |
+| Decision Tree | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Random Forest | No | `min_votes 2` | 0.747 ± 0.018 | 0.786 | 0.717 | 0.749 | 0.748 |
+| Random Forest | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Oblique Random Forest | No | `min_votes 2` |  0.752 ± 0.020 | 0.784 | 0.714 | 0.731 | 0.776 |
+| Oblique Random Forest | Yes | `min_votes 2` | 0.7538 ± 0.0200 | 0.7850 | 0.7065 | 0.7130 | 0.8024 |
+| AdaBoost | No | `min_votes 2` | 0.738 ± 0.025 | 0.783 | 0.711 | 0.751 | 0.728 |
+| AdaBoost | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Gradient Boosting | No | `min_votes 2` | 0.739 ± 0.022 | 0.780 | 0.709 | 0.744 | 0.736 |
+| Gradient Boosting | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| HistGradientBoosting | No | `min_votes 2` | 0.734 ± 0.021 | 0.773 | 0.703 | 0.739 | 0.731 |
+| HistGradientBoosting | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| XGBoost | No | `min_votes 2` | 0.738 ± 0.016 | 0.772 | 0.707 | 0.742 | 0.736 |
+| XGBoost | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
 
 ### Regression (`spend_next_90d` on Repeat Buyers — Selection Metric: `neg_root_mean_squared_error`)
 
 | Model | Tuned | Feature Selection | CV RMSE (Mean ± Std) | MAE | $R^2$ |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Decision Tree | No | `min_votes 2` | 2742.3120 ± 255.8050 | 1792.2003 | -0.2755 |
-| Decision Tree | Yes | `min_votes 2` | *NA* | *NA* | *NA* |
-| Random Forest | No | `min_votes 2` | 1995.632 ± 173.422 | 1373.0157 | 0.3252 |
-| **Random Forest** | **Yes** | **`min_votes 2`** | **1872.2997 ± 160.5926** | **1234.2213** | **0.4061** |
-| Oblique Random Forest | No | `min_votes 2` | 1883.8760 ± 157.7880 | 1283.3444 | 0.3989 |
-| Oblique Random Forest | Yes | `min_votes 2` | 1899.4082 ± 176.7720 | 1259.8961 | 0.3881 |
-| AdaBoost | No | `min_votes 2` | 2291.9540 ± 279.1770 | 1884.0760 | 0.1047 |
-| AdaBoost | Yes | `min_votes 2` | 1982.8900 ± 190.9961 | 1389.3218 | 0.3328 |
-| Gradient Boosting | No | `min_votes 2` | 2008.9880 ± 212.8670 | 1344.3968 | 0.3141 |
-| Gradient Boosting | Yes | `min_votes 2` | 1916.9664 ± 205.9046 | 1267.3163 | 0.3753 |
-| HistGradientBoosting | No | `min_votes 2` | 2056.3630 ± 253.5230 | 1331.8281 | 0.2791 |
-| HistGradientBoosting | Yes | `min_votes 2` | 1916.8924 ± 184.5497 | 1259.6292 | 0.3765 |
-| XGBoost | No | `min_votes 2` | 2121.5470 ± 193.6663 | 1388.3790 | 0.2368 |
-| XGBoost | Yes | `min_votes 2` | 1909.2257 ± 182.5730 | 1251.1963 | 0.3816 |
+| Decision Tree | No | `min_votes 2` | 1988.2843 | 1315.0520 | 0.3341 |
+| Decision Tree | Yes | `min_votes 2` | NA | NA | NA |
+| Random Forest | No | `min_votes 2` | 1868.8405 | 1220.5342 | 0.4117 |
+| Random Forest | Yes | `min_votes 2` | NA | NA | NA |
+| Oblique Random Forest | No | `min_votes 2` | 1866.6277 | 1235.1754 | 0.4131 |
+| Oblique Random Forest | Yes | `min_votes 2` | 1862.6369 | 1230.8203 | 0.4156 |
+| AdaBoost | No | `min_votes 2` | 2056.0455 | 1599.9934 | 0.2880 |
+| AdaBoost | Yes | `min_votes 2` | NA | NA | NA |
+| Gradient Boosting | No | `min_votes 2` | 1951.6181 | 1275.0566 | 0.3585 |
+| Gradient Boosting | Yes | `min_votes 2` | NA | NA | NA |
+| HistGradientBoosting | No | `min_votes 2` | 1990.2471 | 1265.5559 | 0.3328 |
+| HistGradientBoosting | Yes | `min_votes 2` | NA | NA | NA |
+| XGBoost | No | `min_votes 2` | 1996.5623 | 1285.3852 | 0.3286 |
+| XGBoost | Yes | `min_votes 2` | NA | NA | NA |
 
 ### Best Models Analysis
 
@@ -153,7 +153,9 @@ Key sections in `config.yaml`:
 
 ## Explainability Analysis (SHAP & LIME)
 
-To better understand the predictions made by both stages of the two-step pipeline, we used two complementary explainability methods. **SHAP** was used to identify the features that have the greatest overall influence on the model's predictions, while **LIME** helped explain individual predictions across randomly sampled observations (`random_state=42`). All the results are available in `results/explainability/explainability_summary.txt`.
+To better understand the predictions made by both stages of the two-step pipeline, we integrated two complementary explainability methods directly into `main.py` (`explain.enabled: true` in `config.yaml`). **SHAP** (`TreeExplainer` with fallback to `shap.Explainer`) was used to quantify global feature importance across a background-sampled training subset (`n_rows`, `n_background`, `random_state=42`), while both **SHAP** and **LIME** (`LimeTabularExplainer` over the original input features) were used to explain individual purchases selected by purchase `ID` (`explain.ids`).
+
+All generated visual artifacts are saved under `results/explain_<run_id>/` for classification (`shap_bar.png`, `shap_beeswarm.png`, `shap_waterfall_<id>.png`, `lime_<id>.png`, and side-by-side `person_<id>.png`) and under `results/explain_<run_id>/regression/` for repeat-buyer spend regression, while the classification SHAP/LIME text summaries are appended to the timestamped run report (`results/run_classification_<timestamp>.txt`).
 
 ### 1. Classification (`repeat_purchase_90d`) — What Influences the Likelihood of a Customer Returning?
 
@@ -161,24 +163,28 @@ To better understand the predictions made by both stages of the two-step pipelin
 
 | Rank | Feature | Mean SHAP | Business Interpretation |
 | :---: | :--- | :---: | :--- |
-| 1 | `purchase_count_180d` | `0.0338` | Purchase volume over the previous six months is the strongest predictor, capturing medium-term engagement and repeat buying consistency. |
-| 2 | `purchase_frequency_per_year` | `0.0230` | Customers who purchase more frequently tend to have a higher likelihood of buying again within 90 days. |
-| 3 | `purchase_count_90d` | `0.0209` | The number of purchases in the previous 90 days captures recent purchasing activity. |
-| 4 | `purchase_count_365d` | `0.0171` | The number of purchases made over the previous year reflects an established purchasing history. |
-| 5 | `spend_365d` | `0.0159` | Total spending over the previous year provides an indication of the customer's overall purchasing activity. |
-| 6 | `prior_total_spend` | `0.0121` | Cumulative historical spending reflects long-term customer commitment and value. |
-| 7 | `prior_purchase_count` | `0.0117` | Total prior purchase count indicates how experienced the customer is with placing orders. |
-| 8 | `Total Desc_ Linha` | `0.0106` | Discounts applied to the current transaction also influence the likelihood of a future purchase. |
-| 9 | `days_since_previous_purchase` | `0.0085` | The time since the previous purchase helps identify whether the customer is still actively purchasing. |
-| 10 | `spend_velocity_90d` | `0.0055` | Recent spending momentum helps distinguish accelerating buyers from slowing accounts. |
+| 1 | `purchase_count_180d` | `~0.036` | Purchase volume over the previous six months is the strongest predictor, capturing medium-term engagement and repeat buying consistency. |
+| 2 | `purchase_count_90d` | `~0.024` | Recent purchasing activity over the last 90 days strongly distinguishes active returning buyers from inactive accounts. |
+| 3 | `purchase_count_365d` | `~0.024` | Purchase count over the previous year reflects an established, recurring buying habit. |
+| 4 | `purchase_frequency_per_year` | `~0.022` | Higher annualized purchase frequency consistently pushes repeat-purchase probability upward. |
+| 5 | `prior_total_spend` | `~0.018` | Cumulative historical spending captures long-term customer value and commitment. |
+| 6 | `spend_365d` | `~0.018` | Total spending over the previous year reinforces the positive effect of sustained account activity. |
+| 7 | `Total Desc_ Linha` | `~0.016` | Discounts applied to the transaction positively contribute when commercial incentives are present. |
+| 8 | `prior_purchase_count` | `~0.014` | Total historical order count indicates customer familiarity and experience with placing orders. |
+| 9 | `spend_90d` | `~0.012` | Recent 90-day spending provides additional signal on short-term purchasing momentum. |
+| 10 | `prior_mean_gap_days` | `~0.012` | Longer average intervals between prior purchases (high values in red on the beeswarm) push repeat likelihood downward, while shorter gaps support return. |
 
-#### Local Insights (LIME) & Key Takeaways
+#### Local Insights (SHAP & LIME) & Key Takeaways
 
-- **Clear contrast between low-frequency and high-frequency buyers:** Across the randomly sampled observations (`original_index` 1726, 2963, and 4761), LIME captures both ends of customer behavior. For lower-activity customers (`original_index` 1726 and 2963), low or moderate values of `purchase_count_180d` (`<= -0.50`, weight `-0.0566`; `-0.50 < ... <= 0.00`, weight `-0.0203`), `purchase_frequency_per_year` (`<= -0.38`, weight `-0.0362` to `-0.0377`), `spend_365d` (`<= -0.28`, weight `-0.0211` to `-0.0221`), `purchase_count_90d`, and `purchase_count_365d` consistently lowered predicted repeat probability.
+- **Low-activity / non-repeat profile (`ID 10006908` — predicted probability `0.25` vs. base `0.60`):** Both SHAP and LIME highlight low recent order volume and long inter-purchase gaps as the main drivers pulling probability down:
+  - **SHAP contributions:** `purchase_count_180d = 1.0` (`-0.035`), `purchase_frequency_per_year = 1.48` (`-0.033`), `prior_mean_gap_days = 301.0` (`-0.031`), `purchase_count_90d = 0.0` (`-0.031`), `purchase_count_365d = 1.0` (`-0.031`), `prior_total_spend = 199.33` (`-0.023`), `Total Desc_ Linha = 0.0` (`-0.021`), and `spend_365d = 42.07` (`-0.020`).
+  - **LIME rules (`R² = 0.21`):** `purchase_count_180d <= 1.00` (`-0.056`), `purchase_frequency_per_year <= 2.57` (`-0.031`), `purchase_count_90d <= 0.00` (`-0.031`), `prior_mean_gap_days > 103.83` (`-0.027`), and `purchase_count_365d <= 1.00` (`-0.027`).
 
-- **High engagement strongly boosts repeat likelihood:** Conversely, for the high-activity customer (`original_index` 4761), strong values across the same core drivers—`purchase_count_180d > 0.50` (`+0.0882`), `purchase_frequency_per_year > 0.62` (`+0.0672`), `purchase_count_90d > 0.50` (`+0.0548`), `purchase_count_365d > 0.67` (`+0.0477`), `spend_365d > 0.72` (`+0.0424`), `prior_total_spend > 0.74` (`+0.0380`), and `prior_purchase_count > 0.65` (`+0.0368`)—strongly pushed the prediction toward repeat purchase.
+- **High-engagement / repeat-buyer profile (`ID 10007582` — predicted probability `0.99` vs. base `0.60`):** Strong order frequency across all historical windows pushes the prediction close to certainty:
+  - **SHAP contributions:** `purchase_count_180d = 23.0` (`+0.089`), `purchase_count_90d = 10.0` (`+0.062`), `purchase_frequency_per_year = 51.28` (`+0.055`), `purchase_count_365d = 58.0` (`+0.054`), `prior_purchase_count = 212.0` (`+0.035`), `spend_365d = 15,352.53` (`+0.024`), `prior_total_spend = 45,705.29` (`+0.021`), and `spend_90d = 2,008.28` (`+0.013`), alongside a short `prior_mean_gap_days = 7.10` (`+0.01` on the waterfall plot).
+  - **LIME rules (`R² = 0.53`):** `purchase_count_180d > 3.00` (`+0.095`), `purchase_count_90d > 2.00` (`+0.061`), `purchase_count_365d > 7.00` (`+0.058`), `purchase_frequency_per_year > 7.69` (`+0.055`), and `prior_total_spend > 21,469.14` (`+0.044`).
 
-- **Commercial context reinforces frequency signals:** Line-level discounts (`Total Desc_ Linha`) shifted predictions in line with customer activity (`<= -0.14` contributing `-0.0123` to `-0.0147` for `original_index` 1726 and 2963, while `> 0.86` contributed `+0.0262` for `original_index` 4761), confirming that commercial terms complement order frequency and volume.
+- **Consistent directional behavior across global and local views:** The `shap_beeswarm.png` confirms that higher order counts (`purchase_count_180d`, `purchase_count_90d`, `purchase_count_365d`), higher `purchase_frequency_per_year`, and higher spend/discounts shift predictions positively, whereas longer intervals (`prior_mean_gap_days` and `days_since_previous_purchase`) reduce repeat likelihood.
 
 ---
 
@@ -199,14 +205,11 @@ To better understand the predictions made by both stages of the two-step pipelin
 | 9 | `commercial_region_Region RG24: We Will See Later` | `69.38` | Differences between commercial regions may help explain variations in customer spending. |
 | 10 | `prior_mean_purchase_value` | `65.71` | The average value of previous purchases helps estimate how much the customer is likely to spend in future transactions. |
 
-#### Local Insights (LIME) & Key Takeaways
+#### Local Insights (SHAP & LIME) & Key Takeaways
 
-- **Historical spending windows and order ceilings drive upward and downward shifts:** Across the randomly sampled repeat buyers (`original_index` 1515, 2930, and 5857), LIME illustrates how distinct spending profiles are priced:
-  - **High-spend repeat buyer (`original_index` 5857):** Elevated `spend_365d > 0.64` (`+1220.03`), `spend_180d > 0.67` (`+606.86`), `prior_max_purchase_value > 0.58` (`+508.51`), `prior_total_spend > 0.71` (`+422.83`), `prior_std_purchase_value > 0.55` (`+193.50`), and `prior_mean_purchase_value > 0.44` (`+144.47`) substantially increased predicted 90-day spend.
-  - **Mixed recent-momentum buyer (`original_index` 1515):** Strong recent spend and frequency (`spend_180d > 0.67` with `+610.34`, `spend_90d > 0.70` with `+528.67`, `purchase_frequency_per_year > 0.63` with `+293.18`, `purchase_count_180d > 0.50` with `+233.84`, and `customer_tenure_days <= -0.43` with `+168.73`) offset moderate historical order ceilings (`prior_max_purchase_value <= 0.00` with `-184.25` and `prior_total_spend <= 0.00` with `-181.20`).
-  - **Lower-spend repeat buyer (`original_index` 2930):** Low values across `spend_365d <= -0.36` (`-610.68`), `spend_180d <= -0.33` (`-297.02`), `prior_max_purchase_value <= -0.42` (`-221.64`), `-0.30 < spend_90d <= 0.00` (`-198.12`), `prior_total_spend <= -0.29` (`-169.48`), `purchase_count_180d <= 0.00` (`-133.14`), and `purchase_frequency_per_year <= -0.37` (`-116.48`) pulled predicted spend downward.
-
-- **Commercial region acts as a consistent baseline adjustment:** Across all three sampled observations, `commercial_region_Region RG24: We Will See Later <= 0.00` exerted a negative local contribution (`-766.40` to `-802.60`), reflecting regional baseline differences in spend levels.
+- **Evaluated on repeat-buyer purchases:** Because stage-2 regression is trained exclusively on repeat buyers (`repeat_purchase_90d == 1`), local regression plots (`results/explain_<run_id>/regression/`) are generated for those IDs in `explain.ids` that belong to the repeat-buyer training subset (such as repeat-buyer ID `10007582`, while non-repeat ID `10006908` is excluded from stage-2 regression).
+- **Historical spending windows and order ceilings drive upward and downward shifts:** High cumulative and recent spend (`spend_365d`, `spend_180d`, `spend_90d`, `prior_total_spend`) combined with higher historical order ceilings (`prior_max_purchase_value`, `prior_mean_purchase_value`) substantially increase predicted 90-day spend, whereas low historical spend across those windows pulls predicted spend downward.
+- **Commercial region acts as a consistent baseline adjustment:** Regional indicators reflect baseline differences in spend levels across commercial regions.
 
 ---
 
@@ -216,10 +219,10 @@ The explainability results show that the two models rely on different aspects of
 
 | Stage | Main Behavioural Factors | Most Important Features | Business Implications |
 | :--- | :--- | :--- | :--- |
-| **Stage 1: Classification** (`repeat_purchase_90d`) | **Purchase Frequency & Recency** | `purchase_count_180d`, `purchase_frequency_per_year`, `purchase_count_90d`, `purchase_count_365d` | Retention efforts could focus on customers with low recent order counts, lower purchase frequency, or longer gaps since their last purchase, using targeted campaigns to encourage them to return. |
-| **Stage 2: Regression** (`spend_next_90d`) | **Historical Spending & Purchase Value** | `spend_365d`, `prior_max_purchase_value`, `spend_180d`, `spend_90d` | Sales teams could prioritise customers with higher historical spending and larger peak/average purchases for account management and upselling opportunities. |
+| **Stage 1: Classification** (`repeat_purchase_90d`) | **Purchase Frequency, Recency & Inter-Purchase Cadence** | `purchase_count_180d`, `purchase_count_90d`, `purchase_count_365d`, `purchase_frequency_per_year`, `prior_mean_gap_days` | Retention efforts could focus on customers with low recent order counts, lower purchase frequency, or longer gaps between purchases (`prior_mean_gap_days`), using targeted campaigns to encourage repeat orders. |
+| **Stage 2: Regression** (`spend_next_90d`) | **Historical Spending & Purchase Value** | `spend_365d`, `prior_max_purchase_value`, `spend_180d`, `spend_90d` | Sales teams could prioritise returning customers with higher historical spending and larger peak/average purchases for account management and upselling opportunities. |
 
-Overall, the results suggest that **purchase frequency and recency are more relevant when predicting whether a customer will return, while historical spending and purchase value are more important when estimating how much returning customers will spend**.
+Overall, the results suggest that **purchase frequency, recent order activity, and purchase cadence are more relevant when predicting whether a customer will return, while historical spending and order value are more important when estimating how much returning customers will spend**.
 
 ## Setup & How to Run
 
@@ -254,15 +257,10 @@ Generated artifacts after execution:
 
 * **Reports & scoreboard:** Timestamped run reports (`results/run_classification_<timestamp>.txt` and `results/run_regression_<timestamp>.txt`), `results/runs.csv`, and `results/runs_summary.csv`.
 
-### 3. Run Explainability (`src/explainability.py`)
-Loads the saved `.joblib` models to compute feature importances, SHAP explanations, and local LIME explanations, saving the summary report to `results/explainability/explainability_summary.txt`:
+* **Explainability plots** (if `explain.enabled: true`): Saved in `results/explain_<run_id>/` (classification) and `results/explain_<run_id>/regression/` (repeat-buyer regression), including global `shap_bar.png` and `shap_beeswarm.png`, plus per-purchase `shap_waterfall_<id>.png`, `lime_<id>.png`, and side-by-side `person_<id>.png`.
 
-```bash
- python -m src.explainability
-```
-**Prerequisite:** Run python `main.py` first so the fitted .joblib models exist in `models/` (as configured in config.yaml).
 
-### 4. Launch the Streamlit App (`app.py`) 
+### 3. Launch the Streamlit App (`app.py`) 
 
 Opens the interactive UI aimed at predicting whether a customer will make a repeat purchase and how much they will spend over the next 90 days—either by loading existing customer records from the datasets or by manually entering/adjusting customer attributes. Users can:
 

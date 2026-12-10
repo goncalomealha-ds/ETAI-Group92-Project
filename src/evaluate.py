@@ -16,6 +16,10 @@ from sklearn.metrics import (
     mean_squared_error,
     r2_score,
     roc_auc_score,
+    recall_score,
+    root_mean_squared_error,
+    f1_score,
+    precision_score
 )
 from sklearn.model_selection import cross_validate
 
@@ -163,3 +167,48 @@ def build_scorers(metrics: list) -> dict:
         else:
             scorers[name] = get_scorer(name)
     return scorers
+
+
+def train_classification_report(pipeline, X_train, y_train, threshold: float = 0.50) -> str:
+    """Evaluate a fitted classification pipeline on the training set."""
+    if hasattr(pipeline, "predict_proba"):
+        proba = pipeline.predict_proba(X_train)[:, 1]
+    else:
+        proba = pipeline.predict(X_train)
+
+    preds = (proba >= threshold).astype(int)
+    f1 = f1_score(y_train, preds, zero_division=0)
+    acc = accuracy_score(y_train, preds)
+    err = 1.0 - acc
+    prec = precision_score(y_train, preds, zero_division=0)
+    rec = recall_score(y_train, preds, zero_division=0)
+
+    try:
+        auc = roc_auc_score(y_train, proba)
+        auc_str = f"{auc:.4f}"
+    except ValueError:
+        auc_str = "N/A"
+
+    return (
+        f"Training set classification metrics (threshold={threshold:.2f}):\n"
+        f"  f1:        {f1:.4f}\n"
+        f"  roc_auc:   {auc_str}\n"
+        f"  accuracy:  {acc:.4f} (error rate: {err:.4f})\n"
+        f"  precision: {prec:.4f}\n"
+        f"  recall:    {rec:.4f}"
+    )
+
+
+def train_regression_report(pipeline, X_train, y_train) -> str:
+    """Evaluate a fitted regression pipeline on the training set."""
+    preds = np.clip(pipeline.predict(X_train), 0.0, None)
+    rmse = root_mean_squared_error(y_train, preds)
+    mae = mean_absolute_error(y_train, preds)
+    r2 = r2_score(y_train, preds)
+
+    return (
+        "Training set regression metrics:\n"
+        f"  rmse: {rmse:.4f}\n"
+        f"  mae:  {mae:.4f}\n"
+        f"  r2:   {r2:.4f}"
+    )
