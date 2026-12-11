@@ -132,6 +132,7 @@ classification:
   model:
     type: "oblique_random_forest"
     params:
+      random_state: 42
       #C: 0.1
       n_estimators: 100
       #max_leaf_nodes: 15
@@ -139,7 +140,6 @@ classification:
       max_depth: 4
       min_samples_leaf: 25
       #n_components: 8
-      random_state: 42
       #max_iter: 2000
       #learning_rate: 0.05
       n_jobs: -1
@@ -162,16 +162,16 @@ classification:
 # Regression Task Configuration
 regression:
   model:
-    type: "oblique_random_forest"
+    type: "xgboost"
     params:
-      n_estimators: 100
-      max_depth: 5
-      min_samples_leaf: 30
-      #min_child_weight: 15
-      #max_features: "sqrt"
       random_state: 42
-      #learning_rate: 0.05
-      #n_jobs: -1
+      n_estimators: 200
+      max_depth: 4
+      #min_samples_leaf: 30
+      min_child_weight: 15
+      #max_features: "sqrt"
+      learning_rate: 0.05
+      n_jobs: -1
   selection:
     enabled: true
     min_votes: 2
@@ -254,7 +254,7 @@ regression_tuning:
     decision_tree:
       model__max_depth: {type: int, low: 2, high: 7}
       model__min_samples_leaf: {type: int, low: 25, high: 200, log: true}
-      model__criterion: {type: categorical, choices: ["squared_error", "friedman_mse", "absolute_error"]}
+      model__criterion: {type: categorical, choices: ["squared_error", "absolute_error"]}
     random_forest:
       model__max_depth: {type: int, low: 2, high: 8}
       model__min_samples_leaf: {type: int, low: 25, high: 200, log: true}
@@ -295,7 +295,7 @@ regression_tuning:
 
 
 explain:
-  enabled: true
+  enabled: false
   n_rows: 500              # development rows SHAP explains for the global plots
   n_background: 100         # rows that define "the average person" for SHAP
   n_repeats: 5              # permutation importance: shuffles per column and fold

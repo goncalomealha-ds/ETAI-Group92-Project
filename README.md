@@ -95,40 +95,40 @@ Models are evaluated via out-of-fold cross-validation (`TimeSeriesSplit` across 
 | Model | Tuned | Feature Selection | CV F1 (Mean ± Std) | ROC-AUC | Accuracy | Precision | Recall |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Logistic Regression | No | `min_votes 2` | 0.731 ± 0.029 | 0.784 | 0.712 | 0.767 | 0.703 |
-| Logistic Regression | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Logistic Regression | Yes | `min_votes 2` | 0.7428 ± 0.0213 | 0.7768 | 0.7086 | 0.7361 | 0.7525 |
 | Decision Tree | No | `min_votes 2` | 0.725 ± 0.026 | 0.752 | 0.697 | 0.739 | 0.713 |
-| Decision Tree | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Decision Tree | Yes | `min_votes 2` | 0.7261 ± 0.0346 | 0.7562 | 0.6993 | 0.7403 | 0.7135 |
 | Random Forest | No | `min_votes 2` | 0.747 ± 0.018 | 0.786 | 0.717 | 0.749 | 0.748 |
-| Random Forest | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Random Forest | Yes | `min_votes 2` | 0.7459 ± 0.0214 | 0.7826 | 0.7108 | 0.7362 | 0.7583 |
 | Oblique Random Forest | No | `min_votes 2` |  0.752 ± 0.020 | 0.784 | 0.714 | 0.731 | 0.776 |
 | Oblique Random Forest | Yes | `min_votes 2` | 0.7538 ± 0.0200 | 0.7850 | 0.7065 | 0.7130 | 0.8024 |
 | AdaBoost | No | `min_votes 2` | 0.738 ± 0.025 | 0.783 | 0.711 | 0.751 | 0.728 |
-| AdaBoost | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| AdaBoost | Yes | `min_votes 2` | 0.7392 ± 0.0243 | 0.7829 | 0.7115 | 0.7500 | 0.7308 |
 | Gradient Boosting | No | `min_votes 2` | 0.739 ± 0.022 | 0.780 | 0.709 | 0.744 | 0.736 |
-| Gradient Boosting | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| Gradient Boosting | Yes | `min_votes 2` | 0.7427 ± 0.0207 | 0.7841 | 0.7086 | 0.7364 | 0.7519 |
 | HistGradientBoosting | No | `min_votes 2` | 0.734 ± 0.021 | 0.773 | 0.703 | 0.739 | 0.731 |
-| HistGradientBoosting | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| HistGradientBoosting | Yes | `min_votes 2` | 0.7354 ± 0.0262 | 0.7753 | 0.6989 | 0.7259 | 0.7478 |
 | XGBoost | No | `min_votes 2` | 0.738 ± 0.016 | 0.772 | 0.707 | 0.742 | 0.736 |
-| XGBoost | Yes | `min_votes 2` | NA | NA | NA | NA | NA |
+| XGBoost | Yes | `min_votes 2` | 0.7461 ± 0.0192 | 0.7837 | 0.7112 | 0.7359 | 0.7578 |
 
 ### Regression (`spend_next_90d` on Repeat Buyers — Selection Metric: `neg_root_mean_squared_error`)
 
 | Model | Tuned | Feature Selection | CV RMSE (Mean ± Std) | MAE | $R^2$ |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Decision Tree | No | `min_votes 2` | 1988.2843 | 1315.0520 | 0.3341 |
-| Decision Tree | Yes | `min_votes 2` | NA | NA | NA |
-| Random Forest | No | `min_votes 2` | 1868.8405 | 1220.5342 | 0.4117 |
-| Random Forest | Yes | `min_votes 2` | NA | NA | NA |
-| Oblique Random Forest | No | `min_votes 2` | 1866.6277 | 1235.1754 | 0.4131 |
-| Oblique Random Forest | Yes | `min_votes 2` | 1862.6369 | 1230.8203 | 0.4156 |
-| AdaBoost | No | `min_votes 2` | 2056.0455 | 1599.9934 | 0.2880 |
+| Decision Tree | No | `min_votes 2` | 1980.553 ± 195.841 | 1315.0520 | 0.3341 |
+| Decision Tree | Yes | `min_votes 2` | 1953.7432 ± 153.3460 | 1296.2369 | 0.3539 |
+| Random Forest | No | `min_votes 2` | 1862.247 ± 175.362 | 1220.5342 | 0.4117 |
+| Random Forest | Yes | `min_votes 2` | 1867.8431 ± 164.1763 | 1224.6553 | 0.4087|
+| Oblique Random Forest | No | `min_votes 2` | 1861.488 ± 154.763 | 1235.1754 | 0.4131 |
+| Oblique Random Forest | Yes | `min_votes 2` | 1861.488 ± 154.763 | 1230.8203 | 0.4156 |
+| AdaBoost | No | `min_votes 2` | 2050.57 ± 167.583 | 1599.9934 | 0.2880 |
 | AdaBoost | Yes | `min_votes 2` | NA | NA | NA |
-| Gradient Boosting | No | `min_votes 2` | 1951.6181 | 1275.0566 | 0.3585 |
+| Gradient Boosting | No | `min_votes 2` | 1941.534 ± 221.531 | 1275.0566 | 0.3585 |
 | Gradient Boosting | Yes | `min_votes 2` | NA | NA | NA |
-| HistGradientBoosting | No | `min_votes 2` | 1990.2471 | 1265.5559 | 0.3328 |
+| HistGradientBoosting | No | `min_votes 2` | 1975.828 ± 267.364| 1265.5559 | 0.3328 |
 | HistGradientBoosting | Yes | `min_votes 2` | NA | NA | NA |
-| XGBoost | No | `min_votes 2` | 1996.5623 | 1285.3852 | 0.3286 |
-| XGBoost | Yes | `min_votes 2` | NA | NA | NA |
+| XGBoost | No | `min_votes 2` | 1985.897 ± 230.413 | 1285.3852 | 0.3286 |
+| XGBoost | Yes | `min_votes 2` | 1897.4367 ± 192.7492 | 1239.4740 | 0.3886 |
 
 ### Best Models Analysis
 
