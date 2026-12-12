@@ -15,10 +15,71 @@ def input_columns(preprocessing_config: dict) -> list:
     )
 
 
+def _selected_feature_names(pipeline) -> list:
+    """
+    Returns readable feature names strictly for the features selected to enter
+    the final estimator (`pipeline[-1]`), applying any selector `support_` mask.
+    """
+    steps = getattr(pipeline, "steps", [])
+    if len(steps) <= 1:
+        return []
+
+    cols = [name.split("__", 1)[-1] for name in pipeline[:-1].get_feature_names_out()]
+
+    for _, step in steps[:-1]:
+        support = getattr(step, "support_", None)
+        if support is None and hasattr(step, "get_support"):
+            try:
+                support = step.get_support()
+            except Exception:
+                support = None
+
+        if support is not None:
+            mask = np.asarray(support, dtype=bool)
+            if len(mask) == len(cols):
+                cols = [col for col, keep in zip(cols, mask) if keep]
+
+    return cols
+
+
 def model_input(pipeline, X: pd.DataFrame) -> pd.DataFrame:
     """The rows as the model receives them (every step before the model applied), with readable names."""
-    names = [name.split("__", 1)[-1] for name in pipeline[:-1].get_feature_names_out()]
-    return pd.DataFrame(pipeline[:-1].transform(X), columns=names, index=X.index)
+    Xt = pipeline[:-1].transform(X)
+    if hasattr(Xt, "toarray"):
+        Xt = Xt.toarray()
+    Xt = np.asarray(Xt)
+
+    names = _selected_feature_names(pipeline)
+    if len(names) != Xt.shape[1]:
+        raw_names = [name.split("__", 1)[-1] for name in pipeline[:-1].get_feature_names_out()]
+        if len(raw_names) == Xt.shape[1]:
+            names = raw_names
+        else:
+            names = [f"feature_{i}" for i in range(Xt.shape[1])]
+
+    return pd.DataFrame(Xt, columns=names, index=X.index)
+
+
+def _selected_raw_columns(pipeline, preprocessing_config: dict, available_cols: list) -> list:
+    """
+    Restricts LIME perturbation columns to raw input features that contribute to
+    the selected features entering the final estimator.
+    """
+    selected = set(_selected_feature_names(pipeline))
+    if not selected:
+        return available_cols
+
+    cat_cols = set(preprocessing_config.get("categorical_features", []))
+    active = []
+    for col in available_cols:
+        if col in selected:
+            active.append(col)
+        elif col in cat_cols and any(
+            feat == col or feat.startswith(f"{col}_") for feat in selected
+        ):
+            active.append(col)
+
+    return active if active else available_cols
 
 
 def _is_regression(mode: str) -> bool:
@@ -59,6 +120,7 @@ def shap_explanation(
             explanation = explainer(Z.to_numpy())
         if explanation.values.ndim == 3:
             explanation = explanation[:, :, 0]
+        explanation.feature_names = list(Z.columns)
         return explanation
 
     try:
@@ -73,6 +135,7 @@ def shap_explanation(
         explanation = explainer(Z.to_numpy())
     if explanation.values.ndim == 3:
         explanation = explanation[:, :, 1]
+    explanation.feature_names = list(Z.columns)
     return explanation
 
 
@@ -86,11 +149,12 @@ def lime_explanations(
     mode: str = "classification",
 ) -> list:
     """
-    One LIME explanation per row of `X_rows`, in the original columns, for either
+    One LIME explanation per row of `X_rows`, in the original selected columns, for either
     classification (`mode="classification"`) or regression (`mode="regression"`).
     """
     is_reg = _is_regression(mode)
-    columns = [c for c in input_columns(preprocessing_config) if c in X_background.columns and c in X_rows.columns]
+    all_columns = [c for c in input_columns(preprocessing_config) if c in X_background.columns and c in X_rows.columns]
+    columns = _selected_raw_columns(pipeline, preprocessing_config, all_columns)
     categorical = [c for c in preprocessing_config.get("categorical_features", []) if c in columns]
 
     categories = {}
@@ -102,6 +166,12 @@ def lime_explanations(
         modes[c] = m.iloc[0] if not m.empty else categories[c][0]
 
     medians = X_background[columns].median(numeric_only=True)
+    baseline_row = X_background[all_columns].iloc[0].copy()
+    for c in all_columns:
+        if c in categorical:
+            baseline_row[c] = modes[c]
+        elif pd.api.types.is_numeric_dtype(X_background[c]):
+            baseline_row[c] = X_background[c].median()
 
     def encode(X):
         out = X[columns].copy()
@@ -111,13 +181,17 @@ def lime_explanations(
         return out.fillna(medians).fillna(0).to_numpy(dtype=float)
 
     def predict_fn(rows):
-        X = pd.DataFrame(rows, columns=columns)
-        for c in categorical:
-            cats = categories[c]
-            X[c] = [cats[max(0, min(len(cats) - 1, int(round(code))))] for code in X[c]]
+        X_full = pd.DataFrame([baseline_row.values] * len(rows), columns=all_columns)
+        X_pert = pd.DataFrame(rows, columns=columns)
+        for c in columns:
+            if c in categorical:
+                cats = categories[c]
+                X_full[c] = [cats[max(0, min(len(cats) - 1, int(round(code))))] for code in X_pert[c]]
+            else:
+                X_full[c] = X_pert[c].values
         if is_reg:
-            return pipeline.predict(X)
-        return pipeline.predict_proba(X)
+            return pipeline.predict(X_full)
+        return pipeline.predict_proba(X_full)
 
     explainer_kwargs = dict(
         feature_names=columns,
@@ -149,7 +223,7 @@ def plot_person(
     """
     is_reg = _is_regression(mode)
     top = contributions.reindex(contributions.abs().sort_values(ascending=False).index)[:max_features][::-1]
-    top.index = [f"{name} = {values[name]}" for name in top.index]
+    top.index = [f"{name} = {values.get(name, 'N/A')}" for name in top.index]
     rules = pd.Series(dict(lime.as_list()))[::-1]
     fig, (left, right) = plt.subplots(1, 2, figsize=(14, 0.45 * max(len(top), len(rules)) + 2.0))
 

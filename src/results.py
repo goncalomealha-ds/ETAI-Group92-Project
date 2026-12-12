@@ -49,12 +49,32 @@ def save_run(
         if "select" in pipeline.named_steps:
             selector = pipeline.named_steps["select"]
             if hasattr(selector, "support_"):
-                mask = selector.support_
-                selected = [name for name, kept in zip(feature_names, mask) if kept]
-                dropped = [name for name, kept in zip(feature_names, mask) if not kept]
+                mask = list(selector.support_)
+                names_pool = list(feature_names)
+
+                if "preprocessor" in pipeline.named_steps and hasattr(
+                    pipeline.named_steps["preprocessor"], "get_feature_names_out"
+                ):
+                    try:
+                        out_names = [
+                            str(n).split("__", 1)[-1]
+                            for n in pipeline.named_steps["preprocessor"].get_feature_names_out()
+                        ]
+                        if len(out_names) == len(mask):
+                            names_pool = out_names
+                    except Exception:
+                        pass
+
+                if len(mask) == len(names_pool):
+                    selected = [name for name, kept in zip(names_pool, mask) if kept]
+                    dropped = [name for name, kept in zip(names_pool, mask) if not kept]
+                else:
+                    selected = [f"feature_{i}" for i, kept in enumerate(mask) if kept]
+                    dropped = [f"feature_{i}" for i, kept in enumerate(mask) if not kept]
+
                 fs_report = (
                     f"\n--- FEATURE SELECTION REPORT ---\n"
-                    f"Total features considered: {len(feature_names)}\n"
+                    f"Total features considered: {len(mask)}\n"
                     f"Features selected ({len(selected)}): {selected}\n"
                     f"Features dropped ({len(dropped)}): {dropped}\n"
                 )
@@ -145,16 +165,6 @@ def summarize_runs(
         summary.to_csv(output_csv_path, index=False)
 
     return summary
-
-
-# Legacy append-only helper kept for reference:
-# def save_scores(path: str, row: dict) -> pd.DataFrame:
-#     """Appends one run to the CSV at `path` (created if needed) and returns all runs."""
-#     runs = pd.read_csv(path, dtype={"run": str}) if os.path.exists(path) else pd.DataFrame()
-#     runs = pd.concat([runs, pd.DataFrame([row])], ignore_index=True)
-#     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-#     runs.to_csv(path, index=False)
-#     return runs
 
 
 def build_score_row(

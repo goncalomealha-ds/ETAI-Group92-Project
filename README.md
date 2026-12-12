@@ -18,7 +18,7 @@ A two-stage machine learning pipeline and interactive Streamlit application desi
 ## Project Overview & Datasets
 
 ### Business Problem
-Accurately anticipating customer retention and short-term revenue enables targeted commercial actions, better inventory planning, and proactive churn prevention. Rather than treating spend prediction as a single zero-inflated regression problem, this project models customer behavior in two sequential stages:
+Accurately anticipating customer retention and short-term revenue enables targeted commercial actions, better inventory planning, and proactive churn prevention. This project models customer behavior in two sequential stages:
 1. **Stage 1 — Classification (`repeat_purchase_90d`):** Predicts the probability that a customer will purchase again within the next 90 days.
 2. **Stage 2 — Regression (`spend_next_90d`):** Estimates the conditional spend over the next 90 days, trained exclusively on repeat buyers (`repeat_purchase_90d == 1`). The final expected spend combines both stages ($\text{Expected Spend} = \hat{y}_{\text{reg}} \times \hat{y}_{\text{clf}}$), ensuring non-repeat predictions yield `0.00 €`.
 
@@ -38,7 +38,7 @@ Accurately anticipating customer retention and short-term revenue enables target
 ├── requirements.txt             # Python dependencies
 ├── data/                        # Raw datasets (train.csv, test.csv, clientes.csv)
 ├── models/                      # Saved production models (clf_model.joblib, reg_model.joblib)
-├── results/                     # Scoreboards (runs.csv, runs_summary.csv) & submission files
+├── results/                     # Scoreboards (runs.csv, runs_summary.csv), explainability plots & submission files
 └── src/
     ├── data.py                  # Dataset loading and initial merging
     ├── preparation.py           # Business rules, sentinel cleaning, winsorization & feature prep
@@ -48,7 +48,7 @@ Accurately anticipating customer retention and short-term revenue enables target
     ├── tuning.py                # Optuna hyperparameter tuning & nested cross-validation
     ├── evaluate.py              # Scorers, CV evaluation & out-of-fold reporting
     ├── results.py               # Scoreboard logging, run summaries & submission export
-    └── explainability.py        # Feature importance & local LIME explanations
+    └── explainability.py        # SHAP & local LIME explanations
 ```
 
 
@@ -80,13 +80,13 @@ All transformations are fit strictly on the training set and applied consistentl
 
 * **Time-Series Validation (TimeSeriesSplit):** Evaluation and tuning use chronological splits (`TimeSeriesSplit`) on data ordered by purchase_date to prevent temporal leakage (ensuring future transactions never inform past predictions).
 
-* **Hyperparameter Tuning with Optuna:** Models are tuned independently for classification (optimizing f1-score) and regression (optimizing neg_root_mean_squared_error) using Optuna search spaces and cross-validation, with deterministic seeding (random_state) for reproducible runs.
+* **Hyperparameter Tuning with Optuna:** Models are tuned independently for classification (optimizing `f1-score`) and regression (optimizing `neg_root_mean_squared_error`) using Optuna search spaces and cross-validation, with deterministic seeding (random_state) for reproducible runs.
 
 ---
 
 ## Model Results
 
-Models are evaluated via out-of-fold cross-validation (`TimeSeriesSplit` across training folds) using task-specific metrics:
+Models are evaluated via out-of-fold cross-validation (`TimeSeriesSplit` across training folds) using specific metrics:
 - **Classification (`repeat_purchase_90d`):** Selected by **`f1`** (`0.5` decision threshold) and tracked alongside **`roc_auc`**, **`accuracy`**, **`precision`**, and **`recall`**.
 - **Regression (`spend_next_90d` on repeat buyers):** Selected by **`neg_root_mean_squared_error`** (reported as positive **RMSE**) and tracked alongside **MAE** and **$R^2$**.
 
@@ -101,7 +101,7 @@ Models are evaluated via out-of-fold cross-validation (`TimeSeriesSplit` across 
 | Random Forest | No | `min_votes 2` | 0.747 ± 0.018 | 0.786 | 0.717 | 0.749 | 0.748 |
 | Random Forest | Yes | `min_votes 2` | 0.7459 ± 0.0214 | 0.7826 | 0.7108 | 0.7362 | 0.7583 |
 | Oblique Random Forest | No | `min_votes 2` |  0.752 ± 0.020 | 0.784 | 0.714 | 0.731 | 0.776 |
-| Oblique Random Forest | Yes | `min_votes 2` | 0.7538 ± 0.0200 | 0.7850 | 0.7065 | 0.7130 | 0.8024 |
+| **Oblique Random Forest** | **Yes** | **`min_votes 2`** | **0.7538 ± 0.0200** | **0.7850** | **0.7065** | **0.7130** | **0.8024** |
 | AdaBoost | No | `min_votes 2` | 0.738 ± 0.025 | 0.783 | 0.711 | 0.751 | 0.728 |
 | AdaBoost | Yes | `min_votes 2` | 0.7392 ± 0.0243 | 0.7829 | 0.7115 | 0.7500 | 0.7308 |
 | Gradient Boosting | No | `min_votes 2` | 0.739 ± 0.022 | 0.780 | 0.709 | 0.744 | 0.736 |
@@ -120,24 +120,34 @@ Models are evaluated via out-of-fold cross-validation (`TimeSeriesSplit` across 
 | Random Forest | No | `min_votes 2` | 1862.247 ± 175.362 | 1220.5342 | 0.4117 |
 | Random Forest | Yes | `min_votes 2` | 1867.8431 ± 164.1763 | 1224.6553 | 0.4087|
 | Oblique Random Forest | No | `min_votes 2` | 1861.488 ± 154.763 | 1235.1754 | 0.4131 |
-| Oblique Random Forest | Yes | `min_votes 2` | 1861.488 ± 154.763 | 1230.8203 | 0.4156 |
+| **Oblique Random Forest** | **Yes** | **`min_votes 2`** | **1857.2421 ± 158.3820** | **1230.8203** | **0.4156** |
 | AdaBoost | No | `min_votes 2` | 2050.57 ± 167.583 | 1599.9934 | 0.2880 |
-| AdaBoost | Yes | `min_votes 2` | NA | NA | NA |
+| AdaBoost | Yes | `min_votes 2` | 2005.0516 ± 165.5480 | 1378.9396 | 0.3192 |
 | Gradient Boosting | No | `min_votes 2` | 1941.534 ± 221.531 | 1275.0566 | 0.3585 |
-| Gradient Boosting | Yes | `min_votes 2` | NA | NA | NA |
+| Gradient Boosting | Yes | `min_votes 2` | 1906.0359 ± 163.5799 | 1252.9380 | 0.3845 |
 | HistGradientBoosting | No | `min_votes 2` | 1975.828 ± 267.364| 1265.5559 | 0.3328 |
-| HistGradientBoosting | Yes | `min_votes 2` | NA | NA | NA |
+| HistGradientBoosting | Yes | `min_votes 2` | 1932.4060 ± 179.0305 | 1268.8453 | 0.3667 |
 | XGBoost | No | `min_votes 2` | 1985.897 ± 230.413 | 1285.3852 | 0.3286 |
 | XGBoost | Yes | `min_votes 2` | 1897.4367 ± 192.7492 | 1239.4740 | 0.3886 |
 
+
+### Selected Features (`min_votes 2`)
+
+Voting feature selection (`min_votes 2`) runs over the transformed feature space produced by the preprocessing pipeline (`108` transformed features in classification and `107` in regression, from `39` raw input features), retaining **17** features for **classification** and **13** features for **regression** (with **7** shared across both tasks: `prior_purchase_count`, `prior_total_spend`, `prior_std_purchase_value`, `spend_90d`, `purchase_count_180d`, `spend_365d` and `purchase_frequency_per_year`):
+
+- **Classification (17 / 108 transformed):** `Total Imp_`, `Total Desc_ Linha`, `days_since_previous_purchase`, `prior_purchase_count`, `prior_total_spend`, `prior_std_purchase_value`, `prior_mean_gap_days`, `purchase_count_90d`, `spend_90d`, `purchase_count_180d`, `purchase_count_365d`, `spend_365d`, `customer_since_year`, `purchase_frequency_per_year`, `spend_velocity_90d`, `salesperson_VLOOKUP Master 4`, `commercial_region_Region RG17: We Will See Later`.
+- **Regression (13 / 107 transformed):** `customer_tenure_days`, `prior_purchase_count`, `prior_total_spend`, `prior_mean_purchase_value`, `prior_std_purchase_value`, `prior_max_purchase_value`, `prior_std_gap_days`, `spend_90d`, `purchase_count_180d`, `spend_365d`, `purchase_frequency_per_year`, `spend_velocity_90d`, `commercial_region_Region RG24: We Will See Later`.
+
 ### Best Models Analysis
 
-- **Classification (`Oblique Random Forest`, Tuned):** Achieves `0.7500 ± 0.0239` CV F1 and `0.7822` ROC-AUC, pairing linear combinations of features with strong recall (`0.8038`) so repeat buyers are rarely missed. Across the 5,370 out-of-fold samples evaluated at threshold `0.5` (`1330` TN, `1021` FP, `590` FN, `2429` TP), performance differs noticeably between classes:
-  - **Class `1` (repeat buyer, `3019` observations):** Stronger overall detection with **precision `0.70`**, **recall `0.80`**, and **F1-score `0.75`**.
-  - **Class `0` (non-repeat buyer, `2351` observations):** Lower recall (`0.57`) and F1 (`0.62`) alongside **precision `0.69`**, reflecting more false positives (`1021`) when predicting non-returning customers at the `0.5` cutoff.
-- **Regression (`Random Forest`, Tuned):** Leads on `spend_next_90d` among repeat buyers with **CV RMSE `1872.2997 ± 160.5926`**, **MAE `1234.2213`**, and **$R^2$ `0.4061`**, outperforming untuned Random Forest (`1995.632` RMSE, `0.3252` $R^2$) and both Oblique Random Forest variants (`1883.8760` untuned and `1899.4082` tuned RMSE). Hyperparameter tuning substantially reduces both average error and absolute deviation while explaining over 40% of variance in repeat-buyer spend despite heavy-tailed customer order amounts.
 
----
+- **Classification (`Oblique Random Forest`, Tuned):** Achieves **`0.7538 ± 0.0200` CV F1** and **`0.7850 ± 0.0085` ROC-AUC** (`0.7065` accuracy, `0.7130` precision, `0.8024` recall; `min_votes=2`, keeping **17** of **108** features), combining oblique projections with strong recall so returning buyers are rarely missed.
+  - **Best hyperparameters (30 Optuna trials on `f1`):** `max_depth=7`, `min_samples_leaf=19`, and `n_components=5` (best tuning score `0.755`; nested CV optimism check confirms `0.7538` as the honest out-of-fold score).
+  - **Out-of-fold predictions (`5,370` samples, threshold `0.5`):** `1,370` true negatives, `981` false positives, `595` false negatives, and `2,424` true positives. Performance is stronger for repeat buyers (**class `1`:** precision `0.70`, recall `0.80`, F1 `0.75`) than for non-repeaters (**class `0`:** precision `0.69`, recall `0.58`, F1 `0.63`), with higher false-positive rates on non-returning customers.
+  - **Training vs. out-of-fold performance:** On the full training set (`6,449` rows), it achieves `0.7698` F1, `0.8352` ROC-AUC, and `0.7485` accuracy (`0.2515` error rate; `0.7872` precision, `0.7531` recall), showing only a small gap relative to out-of-fold validation (`0.7538` F1, `0.7850` ROC-AUC) and indicating good generalization without severe overfitting.
+- **Regression (`Oblique Random Forest`, Tuned):** Leads on `spend_next_90d` among repeat buyers (`min_votes=2`, **13** of **107** transformed features selected), reaching an honest nested CV **RMSE of `1857.2421 ± 158.3820`** (`MAE: 1230.8203 ± 96.5831`, `R² = 0.3970 ± 0.1623`) and **out-of-fold `RMSE: 1862.6369`**, **`MAE: 1230.8203`**, and **`R² = 0.4156`** across `3,000` evaluated repeat-buyer samples (`3,601` repeat buyers total).
+  - **Best hyperparameters (30 Optuna trials on `neg_root_mean_squared_error`):** `n_estimators=139`, `n_components=8`, `max_depth=5`, `min_samples_leaf=34`, and `max_features=0.5` (best tuning score `-1855.428`; nested CV optimism check shows `+125.463` optimism relative to inner-fold tuning `-1731.779`, confirming `-1857.2421` as the honest CV estimate).
+  - **Training vs. out-of-fold performance:** On the full repeat-buyer training set, it achieves `1528.9694` RMSE, `1036.7398` MAE, and `0.5697` $R^2$, reflecting lower error in-sample while still capturing over 40% of variance (`0.4156` out-of-fold $R^2$) on highly skewed repeat-buyer spending.
 
 ## Configuration (`config.yaml`)
 
@@ -147,6 +157,7 @@ Key sections in `config.yaml`:
 * **`cross_validation`:** Validation strategy (`timeseries`, `kfold`, `stratified_kfold`), `n_splits`, and `random_state`.
 * **`classification` & `regression`:** Active model `type`, base `params`, and task-level `selection` (`enabled`, `min_votes`).
 * **`classification_tuning` & `regression_tuning`:** Independent Optuna settings (`enabled`, `n_trials`, `n_splits`, `n_jobs`, `random_state`, and model-specific `search_spaces`).
+- **`explain`:** Global and local explainability settings (`enabled`, `random_state`, `ids`, and SHAP/LIME options), generating outputs under `results/explain_<run_id>/` (with a `regression/` subfolder for stage-2 explanations).
 * **`output`:** Paths for `clf_model_path`, `reg_model_path`, `submission_path`, `regression_predictions_path`, and scoreboards.
 
 ---
@@ -194,22 +205,22 @@ All generated visual artifacts are saved under `results/explain_<run_id>/` for c
 
 | Rank | Feature | Mean SHAP (€) | Business Interpretation |
 | :---: | :--- | :---: | :--- |
-| 1 | `spend_365d` | `353.00` | Spending over the previous year is the strongest predictor of future spending, reflecting the customer's overall purchasing level. |
-| 2 | `prior_max_purchase_value` | `175.05` | The highest historical purchase value helps distinguish customers who typically place larger orders. |
-| 3 | `spend_180d` | `159.69` | Spending over the previous six months provides information about the customer's more recent spending patterns. |
-| 4 | `spend_90d` | `157.81` | Spending over the previous three months reflects recent purchasing activity and current demand. |
-| 5 | `prior_total_spend` | `137.66` | Total historical spending provides additional information about the customer's overall value. |
-| 6 | `prior_std_purchase_value` | `83.53` | Variability in previous purchase values helps identify customers with more irregular or less predictable spending patterns. |
-| 7 | `purchase_frequency_per_year` | `82.87` | Customers who purchase more frequently may generate higher spending over the next 90 days. |
-| 8 | `purchase_count_180d` | `69.52` | The number of purchases over the previous six months complements the spending-related features. |
-| 9 | `commercial_region_Region RG24: We Will See Later` | `69.38` | Differences between commercial regions may help explain variations in customer spending. |
-| 10 | `prior_mean_purchase_value` | `65.71` | The average value of previous purchases helps estimate how much the customer is likely to spend in future transactions. |
+| 1 | `spend_365d` | `226.36` | Spending over the previous year is the strongest predictor of future spending, reflecting the customer's overall purchasing level. |
+| 2 | `purchase_frequency_per_year` | `187.87` | Customers who purchase more frequently tend to generate higher spending over the next 90 days. |
+| 3 | `spend_90d` | `177.55` | Spending over the previous three months reflects recent purchasing activity and current demand. |
+| 4 | `prior_total_spend` | `163.10` | Total historical spending provides additional information about the customer's overall value. |
+| 5 | `prior_mean_purchase_value` | `146.60` | The average value of previous purchases helps estimate how much the customer is likely to spend in future transactions. |
+| 6 | `prior_max_purchase_value` | `137.02` | The highest historical purchase value helps distinguish customers who typically place larger orders. |
+| 7 | `purchase_count_180d` | `127.29` | The number of purchases over the previous six months complements the spending-related features. |
+| 8 | `prior_std_purchase_value` | `96.72` | Variability in previous purchase values helps identify customers with more irregular or less predictable spending patterns. |
+| 9 | `prior_purchase_count` | `52.16` | Cumulative prior purchase count captures the customer's broader transaction history. |
+| 10 | `spend_velocity_90d` | `42.88` | Recent spending pace indicates how quickly a customer's spend is accumulating over the 90-day window. |
 
 #### Local Insights (SHAP & LIME) & Key Takeaways
 
-- **Evaluated on repeat-buyer purchases:** Because stage-2 regression is trained exclusively on repeat buyers (`repeat_purchase_90d == 1`), local regression plots (`results/explain_<run_id>/regression/`) are generated for those IDs in `explain.ids` that belong to the repeat-buyer training subset (such as repeat-buyer ID `10007582`, while non-repeat ID `10006908` is excluded from stage-2 regression).
-- **Historical spending windows and order ceilings drive upward and downward shifts:** High cumulative and recent spend (`spend_365d`, `spend_180d`, `spend_90d`, `prior_total_spend`) combined with higher historical order ceilings (`prior_max_purchase_value`, `prior_mean_purchase_value`) substantially increase predicted 90-day spend, whereas low historical spend across those windows pulls predicted spend downward.
-- **Commercial region acts as a consistent baseline adjustment:** Regional indicators reflect baseline differences in spend levels across commercial regions.
+- **Evaluated on repeat-buyer purchases:** Because stage-2 regression is trained exclusively on repeat buyers (`repeat_purchase_90d == 1`), local regression plots are generated for those IDs in `explain.ids` that belong to the repeat-buyer training subset (such as repeat-buyer ID `10007582`, with predicted spend `2431.07` from a base of `1853.84`, while non-repeat ID `10006908` is excluded from regression).
+- **Historical spending windows, order size, and frequency drive predictions:** High cumulative and recent spend (`spend_365d`, `spend_90d`, `prior_total_spend`) together with purchase frequency and order scale (`purchase_frequency_per_year`, `purchase_count_180d`, `prior_max_purchase_value`, `prior_mean_purchase_value`) strongly shape predicted 90-day spend (for example, pushing row `10007582` upward via `purchase_frequency_per_year` `+369.07`, `purchase_count_180d` `+222.24`, `spend_365d` `+169.80`, and `prior_purchase_count` `+135.45`, while `prior_mean_purchase_value` contributes `-161.77`).
+- **Remaining selected drivers add fine-grained adjustments:** Features such as `prior_std_purchase_value` (`96.72`), `prior_purchase_count` (`52.16`), `spend_velocity_90d` (`42.88`), `prior_std_gap_days` (`30.10`), `commercial_region_Region RG24: We Will See Later` (`26.40`), and `customer_tenure_days` (`23.92`) complete the 13 features selected by `RegressionVoteSelector`.
 
 ---
 
@@ -220,7 +231,7 @@ The explainability results show that the two models rely on different aspects of
 | Stage | Main Behavioural Factors | Most Important Features | Business Implications |
 | :--- | :--- | :--- | :--- |
 | **Stage 1: Classification** (`repeat_purchase_90d`) | **Purchase Frequency, Recency & Inter-Purchase Cadence** | `purchase_count_180d`, `purchase_count_90d`, `purchase_count_365d`, `purchase_frequency_per_year`, `prior_mean_gap_days` | Retention efforts could focus on customers with low recent order counts, lower purchase frequency, or longer gaps between purchases (`prior_mean_gap_days`), using targeted campaigns to encourage repeat orders. |
-| **Stage 2: Regression** (`spend_next_90d`) | **Historical Spending & Purchase Value** | `spend_365d`, `prior_max_purchase_value`, `spend_180d`, `spend_90d` | Sales teams could prioritise returning customers with higher historical spending and larger peak/average purchases for account management and upselling opportunities. |
+| **Stage 2: Regression** (`spend_next_90d`) | **Historical Spending & Purchase Value** | `spend_365d`, `purchase_frequency_per_year`, `spend_90d`, `prior_total_spend` | Sales teams could prioritise returning customers with higher historical spending and larger average purchases for account management and upselling opportunities. |
 
 Overall, the results suggest that **purchase frequency, recent order activity, and purchase cadence are more relevant when predicting whether a customer will return, while historical spending and order value are more important when estimating how much returning customers will spend**.
 
