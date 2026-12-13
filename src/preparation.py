@@ -212,7 +212,7 @@ class DataPreparation:
     def handle_structural_historical_missings(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Enforce strict mathematical boundaries on historical gaps and sample variances/standard deviations.
-        Undefined values are preserved as NaN by design for native tree partitioning.
+        Undefined values are preserved as NaN.
         """
         df = df.copy()
 
@@ -261,7 +261,7 @@ class DataPreparation:
         )
         df.loc[impute_mean_gap, "prior_mean_gap_days"] = df.loc[impute_mean_gap, "_calc_mean_gap"]
 
-        # Reconstruct spend_365d causally (rolling 365 days, closed='left' excludes current transaction)
+        # Reconstruct spend_365d (rolling 365 days, closed='left' excludes current transaction)
         def get_rolling_365(group):
             return group.rolling("365D", on=self.date_col, closed="left")[self.spend_col].sum()
 
@@ -382,6 +382,7 @@ class DataPreparation:
             recomputed_values = df_forward["_recomputed"].reindex(df.index)
             df.loc[needs_forward, self.target_reg] = recomputed_values.loc[needs_forward]
 
+        # Drop cases when repeat_purchase_90d = 1 but spend_next_90d = 0
         anomalous_zero = (df[self.target_clf] == 1) & (df[self.target_reg] == 0)
         df = df.loc[~anomalous_zero].copy().reset_index(drop=True)
 
@@ -417,19 +418,24 @@ class DataPreparation:
         df = df.copy()
         eps = 1e-6
 
+        # Annualized prior purchase rate (+1.0 avoids division by zero on zero-tenure records)
         df["purchase_frequency_per_year"] = (
             df["prior_purchase_count"] / (df[self.tenure_col] + 1.0)
         ) * 365.25
 
+        # Share of historical spend occurring in the last 90 days, clipped to [0, 1] (0.0 if no prior spend)
         df["spend_velocity_90d"] = np.where(
             df["prior_total_spend"] > 0,
             np.clip(df["spend_90d"] / (df["prior_total_spend"] + eps), 0.0, 1.0),
             0.0,
         )
 
+        # Flag customers with zero prior purchases (cold-start)
         df["is_cold_start_customer"] = (df["prior_purchase_count"] == 0).astype(int)
+        # Flag customers with exactly one prior purchase
         df["is_single_purchase_customer"] = (df["prior_purchase_count"] == 1).astype(int)
 
+        # Bucket prior purchase count into lifecycle stages: (<=0, (0,3], (3,10], >10)
         df["customer_maturity_stage"] = pd.cut(
             df["prior_purchase_count"],
             bins=[-np.inf, 0, 3, 10, np.inf],

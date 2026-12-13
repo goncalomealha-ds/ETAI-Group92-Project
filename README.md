@@ -20,7 +20,8 @@ A two-stage machine learning pipeline and interactive Streamlit application desi
 ### Business Problem
 Accurately anticipating customer retention and short-term revenue enables targeted commercial actions, better inventory planning, and proactive churn prevention. This project models customer behavior in two sequential stages:
 1. **Stage 1 — Classification (`repeat_purchase_90d`):** Predicts the probability that a customer will purchase again within the next 90 days.
-2. **Stage 2 — Regression (`spend_next_90d`):** Estimates the conditional spend over the next 90 days, trained exclusively on repeat buyers (`repeat_purchase_90d == 1`). The final expected spend combines both stages ($\text{Expected Spend} = \hat{y}_{\text{reg}} \times \hat{y}_{\text{clf}}$), ensuring non-repeat predictions yield `0.00 €`.
+2. **Stage 2 — Regression (`spend_next_90d`):** Estimates the conditional spend over the next 90 days, trained exclusively on repeat buyers (`repeat_purchase_90d == 1`) so structural zeros from non-returning customers do not bias spend estimates or error metrics for active repeat buyers. The final expected spend combines both stages (`Expected Spend` = $\hat{y}_{\text{reg}} \times \hat{y}_{\text{clf}}$), ensuring non-repeat predictions yield `0.00 €`.
+
 
 ### Datasets Used
 * **`data/train.csv`:** Historical transaction and customer behavioral records used for training, cross-validation, and hyperparameter tuning.
@@ -34,11 +35,12 @@ Accurately anticipating customer retention and short-term revenue enables target
 ```text
 ├── config.yaml                  # Central configuration (paths, features, CV, models, tuning)
 ├── main.py                      # End-to-end training, CV/tuning, evaluation & artifact generation
+├── error_analysis.py            # Error analysis by customer profile using saved models in models/
 ├── app.py                       # Interactive Streamlit app for simulation & LIME explanations
 ├── requirements.txt             # Python dependencies
 ├── data/                        # Raw datasets (train.csv, test.csv, clientes.csv)
 ├── models/                      # Saved production models (clf_model.joblib, reg_model.joblib)
-├── results/                     # Scoreboards (runs.csv, runs_summary.csv), explainability plots & submission files
+├── results/                     # Scoreboards (runs.csv, runs_summary.csv), error reports, explainability plots & submission files
 └── src/
     ├── data.py                  # Dataset loading and initial merging
     ├── preparation.py           # Business rules, sentinel cleaning, winsorization & feature prep
@@ -71,7 +73,7 @@ All transformations are fit strictly on the training set and applied consistentl
 - **Feature Engineering:** Adds annualized purchase rate (`purchase_frequency_per_year`), clipped 90-day spend share (`spend_velocity_90d`), cold-start and single-purchase flags (`is_cold_start_customer`, `is_single_purchase_customer`), and lifecycle buckets (`customer_maturity_stage`).
 
 ### 2. Preprocessing & Feature Selection (`src/preprocessing.py`)
-* **Target Separation:** Features and targets are split independently for classification (`repeat_purchase_90d`) and regression (`spend_next_90d`), with regression training restricted to repeat buyers (`y_train_clf == 1`).
+- **Target Separation:** Features and targets are split independently for classification (`repeat_purchase_90d`) and regression (`spend_next_90d`), with regression training restricted to repeat buyers (`y_train_clf == 1`) so the regressor focuses only on how much returning customers spend, without being skewed by zeros from non-returning customers.
 * **Missing Value Imputation:** Uses `imputation.strategy: "constant"` with `fill_value: -1` (or `"passthrough"` when configured for models that natively handle missing values).
 * **Encoding & Scaling:** Configurable categorical encoding (`onehot` or `ordinal`) and numeric scaling (`robust` by default, or `standard`, `minmax`, `none`) inside the scikit-learn pipeline.
 * **Feature Selection:** Supports optional voting-based feature selection (`min_votes: 2` when `enabled: true`) per task so only features with consensus support across selectors are retained.
@@ -222,7 +224,7 @@ All generated visual artifacts are saved under `results/explain_<run_id>/` for c
 - **Historical spending windows, order size, and frequency drive predictions:** High cumulative and recent spend (`spend_365d`, `spend_90d`, `prior_total_spend`) together with purchase frequency and order scale (`purchase_frequency_per_year`, `purchase_count_180d`, `prior_max_purchase_value`, `prior_mean_purchase_value`) strongly shape predicted 90-day spend (for example, pushing row `10007582` upward via `purchase_frequency_per_year` `+369.07`, `purchase_count_180d` `+222.24`, `spend_365d` `+169.80`, and `prior_purchase_count` `+135.45`, while `prior_mean_purchase_value` contributes `-161.77`).
 - **Remaining selected drivers add fine-grained adjustments:** Features such as `prior_std_purchase_value` (`96.72`), `prior_purchase_count` (`52.16`), `spend_velocity_90d` (`42.88`), `prior_std_gap_days` (`30.10`), `commercial_region_Region RG24: We Will See Later` (`26.40`), and `customer_tenure_days` (`23.92`) complete the 13 features selected by `RegressionVoteSelector`.
 
----
+
 
 ### 3. Overall Findings: Different Factors Drive Each Stage
 
@@ -234,6 +236,9 @@ The explainability results show that the two models rely on different aspects of
 | **Stage 2: Regression** (`spend_next_90d`) | **Historical Spending & Purchase Value** | `spend_365d`, `purchase_frequency_per_year`, `spend_90d`, `prior_total_spend` | Sales teams could prioritise returning customers with higher historical spending and larger average purchases for account management and upselling opportunities. |
 
 Overall, the results suggest that **purchase frequency, recent order activity, and purchase cadence are more relevant when predicting whether a customer will return, while historical spending and order value are more important when estimating how much returning customers will spend**.
+
+---
+
 
 ## Setup & How to Run
 
@@ -271,7 +276,8 @@ Generated artifacts after execution:
 * **Explainability plots** (if `explain.enabled: true`): Saved in `results/explain_<run_id>/` (classification) and `results/explain_<run_id>/regression/` (repeat-buyer regression), including global `shap_bar.png` and `shap_beeswarm.png`, plus per-purchase `shap_waterfall_<id>.png`, `lime_<id>.png`, and side-by-side `person_<id>.png`.
 
 
-### 3. Launch the Streamlit App (`app.py`) 
+
+### 4. Launch the Streamlit App (`app.py`) 
 
 Opens the interactive UI aimed at predicting whether a customer will make a repeat purchase and how much they will spend over the next 90 days—either by loading existing customer records from the datasets or by manually entering/adjusting customer attributes. Users can:
 

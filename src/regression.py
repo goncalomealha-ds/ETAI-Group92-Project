@@ -25,7 +25,7 @@ from src.preprocessing import build_preprocessor
 def adaboost_regressor(max_depth: int = 3, random_state=None, **params):
     """
     AdaBoost Regressor over decision trees of depth `max_depth`.
-    `params` go to AdaBoostRegressor. The base trees' depth is tuned as `model__estimator__max_depth`.
+    `params` go to AdaBoostRegressor. The base trees depth is tuned as `model__estimator__max_depth`.
     """
     base_estimator = DecisionTreeRegressor(max_depth=max_depth, random_state=random_state)
     return AdaBoostRegressor(estimator=base_estimator, random_state=random_state, **params)

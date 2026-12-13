@@ -24,23 +24,6 @@ from sklearn.metrics import (
 from sklearn.model_selection import cross_validate
 
 
-def evaluate_classification_split(y_train, y_train_pred, y_test, y_pred) -> str:
-    """Print and return train/test accuracy gap and test classification report."""
-    # Compute train and test accuracy to inspect potential overfitting
-    train_accuracy = accuracy_score(y_train, y_train_pred)
-    test_accuracy = accuracy_score(y_test, y_pred)
-    gap = train_accuracy - test_accuracy
-
-    lines = [
-        f"Train accuracy: {train_accuracy:.3f}",
-        f"Test accuracy:  {test_accuracy:.3f}",
-        f"Gap (train - test): {gap:+.3f}",
-        "",
-        "Classification report (test set):",
-        classification_report(y_test, y_pred, zero_division=0),
-    ]
-    return "\n".join(lines)
-
 
 def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, title: str) -> str:
     """Format per-fold scores along with mean, standard deviation, and average gap."""

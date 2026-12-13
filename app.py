@@ -24,6 +24,8 @@ st.set_page_config(
     layout="wide",
 )
 
+UNKNOWN_CAT_LABEL = "(Unknown / NaN)"
+
 
 @st.cache_resource
 def load_project_resources(config_path: str = "config.yaml"):
@@ -84,6 +86,19 @@ def _safe_default_float(df: pd.DataFrame, col: str, row_idx: int) -> float:
     return float(val)
 
 
+def _is_missing_in_row(df: pd.DataFrame, col: str, row_idx: int) -> bool:
+    """Check whether a cell in the reference row is missing or an extreme sentinel."""
+    if col not in df.columns:
+        return True
+    raw_val = df[col].iloc[row_idx]
+    if pd.isna(raw_val):
+        return True
+    num_val = pd.to_numeric(pd.Series([raw_val]), errors="coerce").iloc[0]
+    if pd.notna(num_val) and (np.isinf(num_val) or abs(float(num_val)) >= 1e8):
+        return True
+    return False
+
+
 def _get_latest_customer_row(df: pd.DataFrame, customer_id_col: str, cust_id, date_col: str) -> pd.DataFrame:
     """Return the most recent record for a given customer ID based on `date_col` when available."""
     matches = df[df[customer_id_col] == cust_id].copy()
@@ -97,6 +112,26 @@ def _get_latest_customer_row(df: pd.DataFrame, customer_id_col: str, cust_id, da
             .drop(columns=["_parsed_date"])
         )
     return matches.iloc[[-1]].copy()
+
+
+def _sanitize_simulation_df(df: pd.DataFrame, numeric_features: list, cat_features: list) -> pd.DataFrame:
+    """Ensure unknown values use standard `np.nan` (never `pd.NA`) with clean column dtypes."""
+    out = df.copy()
+    for col in numeric_features:
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce").astype("float64")
+            out.loc[~np.isfinite(out[col]), col] = np.nan
+    for col in cat_features:
+        if col in out.columns:
+            vals = []
+            for v in out[col].tolist():
+                if v is None or v is pd.NA or (isinstance(v, float) and np.isnan(v)) or pd.isna(v):
+                    vals.append(np.nan)
+                else:
+                    s = str(v).strip()
+                    vals.append(np.nan if s == "" or s == UNKNOWN_CAT_LABEL else s)
+            out[col] = pd.Series(vals, index=out.index, dtype="object")
+    return out
 
 
 def _get_lime_explanation(
@@ -147,7 +182,8 @@ def main():
     st.title("Repeat Purchase & Spend Prediction (Next 90 Days)")
     st.markdown(
         "Simulate a new purchase or select an existing customer ID to predict whether they will buy again "
-        "within 90 days, their expected spend, and the key features driving the prediction."
+        "within 90 days, their expected spend, and the key features driving the prediction. "
+        "Unknown fields are kept as `NaN` so the fitted pipeline imputes them consistently with training."
     )
 
     try:
@@ -176,7 +212,7 @@ def main():
     numeric_features = preproc_cfg.get("numeric_features", [])
     cat_features = preproc_cfg.get("categorical_features", [])
 
-    # Sidebar controls for baseline source, customer lookup, decision threshold, and LIME options
+    # Sidebar controls for baseline source, customer lookup, cold-start preset, threshold, and LIME
     with st.sidebar:
         st.header("Simulation Settings")
         source_choice = st.radio(
@@ -233,6 +269,12 @@ def main():
             )
             base_row_raw = ref_df.iloc[[sample_idx]].copy()
             baseline_key = f"{source_choice}_idx_{sample_idx}"
+
+        cold_start_mode = st.checkbox(
+            "New / Cold-Start customer (history fields = NaN)",
+            value=False,
+            help="Marks customer history & prior frequency/spend fields as unknown (NaN) to simulate a new customer without fabricating prior spend.",
+        )
 
         threshold = st.slider(
             "Repeat purchase decision threshold",
@@ -308,6 +350,7 @@ def main():
     history_cols.extend(remaining_num)
 
     updated_values = {}
+    mode_key = f"{baseline_key}_cs_{int(cold_start_mode)}"
 
     # Wrap inputs in a form so predictions and LIME charts update only on explicit submit
     with st.form("new_purchase_form"):
@@ -319,53 +362,72 @@ def main():
             cols = st.columns(3)
             for i, col in enumerate(purchase_cols):
                 default_val = _safe_default_float(ref_df, col, base_pos_in_ref)
+                default_unknown = _is_missing_in_row(ref_df, col, base_pos_in_ref)
                 with cols[i % 3]:
-                    updated_values[col] = st.number_input(
+                    num_val = st.number_input(
                         col,
                         value=default_val,
                         format="%.2f",
-                        key=f"num_{col}_{baseline_key}",
+                        key=f"num_{col}_{mode_key}",
                     )
+                    is_unknown = st.checkbox(
+                        "Unknown (NaN)",
+                        value=default_unknown,
+                        key=f"unk_num_{col}_{mode_key}",
+                    )
+                    updated_values[col] = np.nan if is_unknown else float(num_val)
 
         with tab_history:
+            if cold_start_mode:
+                st.info(
+                    "Cold-start mode active: history fields default to `Unknown (NaN)` so missing prior "
+                    "history is preserved as `NaN` rather than filled with medians or `-1`."
+                )
             cols = st.columns(3)
             for i, col in enumerate(history_cols):
                 default_val = _safe_default_float(ref_df, col, base_pos_in_ref)
+                default_unknown = True if cold_start_mode else _is_missing_in_row(ref_df, col, base_pos_in_ref)
                 with cols[i % 3]:
-                    updated_values[col] = st.number_input(
+                    num_val = st.number_input(
                         col,
                         value=default_val,
                         format="%.2f",
-                        key=f"hist_{col}_{baseline_key}",
+                        key=f"hist_{col}_{mode_key}",
                     )
+                    is_unknown = st.checkbox(
+                        "Unknown (NaN)",
+                        value=default_unknown,
+                        key=f"unk_hist_{col}_{mode_key}",
+                    )
+                    updated_values[col] = np.nan if is_unknown else float(num_val)
 
         with tab_cat:
             cols = st.columns(2)
             for i, col in enumerate(cat_features):
                 with cols[i % 2]:
-                    options = (
+                    base_options = (
                         sorted(df_train_raw[col].dropna().astype(str).unique().tolist())
                         if col in df_train_raw.columns
                         else []
                     )
+                    options = [UNKNOWN_CAT_LABEL] + base_options
                     raw_val = base_row_raw[col].iloc[0] if col in base_row_raw.columns else None
-                    default_str = str(raw_val) if pd.notna(raw_val) else (options[0] if options else "")
 
-                    if options:
-                        if default_str not in options:
-                            options = [default_str] + options
-                        updated_values[col] = st.selectbox(
-                            col,
-                            options=options,
-                            index=options.index(default_str),
-                            key=f"cat_{col}_{baseline_key}",
-                        )
+                    if pd.isna(raw_val) or str(raw_val).strip() == "":
+                        default_choice = UNKNOWN_CAT_LABEL
                     else:
-                        updated_values[col] = st.text_input(
-                            col,
-                            value=default_str,
-                            key=f"cat_{col}_{baseline_key}",
-                        )
+                        default_str = str(raw_val)
+                        if default_str not in options:
+                            options = [UNKNOWN_CAT_LABEL, default_str] + base_options
+                        default_choice = default_str
+
+                    chosen = st.selectbox(
+                        col,
+                        options=options,
+                        index=options.index(default_choice),
+                        key=f"cat_{col}_{mode_key}",
+                    )
+                    updated_values[col] = np.nan if chosen == UNKNOWN_CAT_LABEL else chosen
 
         submitted = st.form_submit_button(
             "Predict Repeat Purchase & Spend (90d)",
@@ -377,6 +439,12 @@ def main():
         new_purchase_df = base_row_raw.copy()
         for col, val in updated_values.items():
             new_purchase_df[col] = val
+
+        new_purchase_df = _sanitize_simulation_df(
+            new_purchase_df,
+            numeric_features=numeric_features,
+            cat_features=cat_features,
+        )
 
         # Run the fitted preparation step and split task-specific feature matrices
         clean_new_df = prep.transform(new_purchase_df)
@@ -440,19 +508,22 @@ def main():
             col_l1, col_l2 = st.columns(2)
 
             with col_l1:
-                with st.spinner("Computing LIME explanation for repeat purchase..."):
-                    lime_clf = _get_lime_explanation(
-                        pipeline=clf_model,
-                        X_bg=X_train_clf,
-                        row_df=X_new_clf,
-                        preprocessing_config=preproc_cfg,
-                        num_features=lime_features,
-                        random_state=seed,
-                        mode="classification",
-                    )
-                fig_clf = _plot_lime_explanation(lime_clf, "Drivers for Repeat Purchase (repeat_purchase_90d)")
-                st.pyplot(fig_clf)
-                plt.close(fig_clf)
+                try:
+                    with st.spinner("Computing LIME explanation for repeat purchase..."):
+                        lime_clf = _get_lime_explanation(
+                            pipeline=clf_model,
+                            X_bg=X_train_clf,
+                            row_df=X_new_clf,
+                            preprocessing_config=preproc_cfg,
+                            num_features=lime_features,
+                            random_state=seed,
+                            mode="classification",
+                        )
+                    fig_clf = _plot_lime_explanation(lime_clf, "Drivers for Repeat Purchase (repeat_purchase_90d)")
+                    st.pyplot(fig_clf)
+                    plt.close(fig_clf)
+                except Exception as exc:
+                    st.info(f"LIME for classification skipped when NaNs are present ({exc}).")
 
             with col_l2:
                 if len(X_train_reg_repeat) > 0:
@@ -471,7 +542,7 @@ def main():
                         st.pyplot(fig_reg)
                         plt.close(fig_reg)
                     except Exception as exc:
-                        st.info(f"LIME for regression skipped ({exc}).")
+                        st.info(f"LIME for regression skipped when NaNs are present ({exc}).")
 
 
 if __name__ == "__main__":

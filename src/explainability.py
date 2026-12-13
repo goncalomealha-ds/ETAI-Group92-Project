@@ -283,7 +283,11 @@ def explain_global(pipeline, X, y, cv, config: dict, out_dir: str, mode: str = "
 
     for name, plot in [("shap_bar", shap.plots.bar), ("shap_beeswarm", shap.plots.beeswarm)]:
         plot(explanation, max_display=15, show=False)
-        plt.tight_layout()
+        if name == "shap_beeswarm":
+            ax = plt.gca()
+            fmt = "%.0f" if is_reg else "%.2f"
+            ax.xaxis.set_major_formatter(plt.FormatStrFormatter(fmt))
+            ax.tick_params(axis="x", labelsize=9, pad=4)
         plt.savefig(os.path.join(out_dir, f"{name}.png"), dpi=150, bbox_inches="tight", pad_inches=0.2)
         plt.close("all")
 
