@@ -1,42 +1,156 @@
+"""
+Saving each run's results to disk.
+
+Printing to the terminal is fine while you're watching it happen, but it's gone the moment 
+you scroll past it or close the window. This module writes the full report to a timestamped 
+file in `results/` instead, so you can open it again later, or compare two runs side by side 
+after changing something in config.yaml.
+"""
+
 import os
-from datetime import datetime
 import pandas as pd
+from datetime import datetime
 
 
-def save_scores(path: str, row: dict) -> pd.DataFrame:
-    """Appends one run to the CSV at `path` (created if needed) and returns all runs."""
-    runs = pd.read_csv(path, dtype={"run": str}) if os.path.exists(path) else pd.DataFrame()
-    runs = pd.concat([runs, pd.DataFrame([row])], ignore_index=True)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    runs.to_csv(path, index=False)
-    return runs
-
-def save_run(results_dir: str, run: str, config: dict, report_text: str) -> str:
+def save_run(results_dir: str, config: dict, report_text: str, task_name: str = "classification", pipeline=None, feature_names=None) -> str:
     """
-    Writes the run's settings and full report to `results_dir/run_<run>.txt` (the folder is
-    created if needed) and returns the path.
+    Writes one run's full report to a timestamped .txt file inside
+    `results/` (created automatically if it doesn't exist yet) and
+    returns the path that was written.
     """
     os.makedirs(results_dir, exist_ok=True)
-    path = os.path.join(results_dir, f"run_{run}.txt")
 
-    cv = config["cv"]
-    tuning = config.get("tuning", {})
-    tuning_line = (f"Optuna, {tuning['n_trials']} trials x {tuning['n_splits']} folds, nested CV  "
-                   f"random_state={tuning['random_state']}" if tuning.get("enabled") else "off")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = os.path.join(results_dir, f"run_{task_name}_{timestamp}.txt")
+
+    # 1. Obtain task-specific settings (classification or regression)
+    task_cfg = config.get(task_name, {})
+    model_cfg = task_cfg.get("model", config.get("model", {}))
+    fs_config = task_cfg.get("selection", config.get("feature_selection", {}))
+    
+    fs_enabled = fs_config.get("enabled", False)
+    fs_line = (
+        f"Feature selection: enabled={fs_enabled} (min_votes={fs_config.get('min_votes', 2)})\n"
+        if fs_enabled
+        else "Feature selection: enabled=False\n"
+    )
+
+    # 2. Extract selected features
+    fs_report = ""
+    if fs_enabled and pipeline is not None and feature_names is not None:
+        if "select" in pipeline.named_steps:
+            selector = pipeline.named_steps["select"]
+            if hasattr(selector, "support_"):
+                mask = selector.support_
+                selected = [name for name, kept in zip(feature_names, mask) if kept]
+                dropped = [name for name, kept in zip(feature_names, mask) if not kept]
+                fs_report = (
+                    f"\n--- FEATURE SELECTION REPORT ---\n"
+                    f"Total features considered: {len(feature_names)}\n"
+                    f"Features selected ({len(selected)}): {selected}\n"
+                    f"Features dropped ({len(dropped)}): {dropped}\n"
+                )
+
+    # 3. Construct header
     header = (
-        f"Run: {run}\n"
-        f"Model: {config['model']['type']}  params={config['model'].get('params')}\n"
-        f"Preprocessing: encoder={config['preprocessing']['encoder']}  "
-        f"scaler={config['preprocessing']['scaler']}\n"
-        f"CV: {cv['n_splits']} stratified folds  shuffle={cv.get('shuffle', True)}  "
-        f"random_state={cv.get('random_state')}\n"
-        f"Metrics: {cv['metrics']}  selection metric: {cv['selection_metric']}\n"
-        f"Tuning: {tuning_line}\n"
-        f"Locked test set: size={config['test_set']['size']}  "
-        f"random_state={config['test_set']['random_state']}  (not evaluated)\n"
+        f"Run: {timestamp}\n"
+        f"Task: {task_name}\n"
+        f"Model: {model_cfg.get('type', 'unknown')}  params={model_cfg.get('params', {})}\n"
+        f"{fs_line}"
         + "=" * 60 + "\n\n"
     )
 
-    with open(path, "w") as f:
-        f.write(header + report_text)
+    full_content = header + report_text + (f"\n{fs_report}" if fs_report else "")
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(full_content)
+
     return path
+
+
+def save_scores(path: str, row: dict, dedup_on: list[str] | None = None) -> pd.DataFrame:
+    """
+    Appends (or updates, if `dedup_on` is given) one experiment run to `path` (CSV)
+    and returns all recorded runs across tasks (classification and regression).
+    """
+    runs = pd.read_csv(path, dtype={"run": str}) if os.path.exists(path) else pd.DataFrame()
+    new_df = pd.DataFrame([row])
+
+    if runs.empty:
+        combined = new_df
+    else:
+        combined = pd.concat([runs, new_df], ignore_index=True)
+
+    if dedup_on:
+        existing_cols = [c for c in dedup_on if c in combined.columns]
+        if existing_cols:
+            combined = combined.drop_duplicates(subset=existing_cols, keep="last").reset_index(drop=True)
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    combined.to_csv(path, index=False)
+    return combined
+
+
+def summarize_runs(runs_csv_path: str = "results/runs.csv", output_csv_path: str | None = "results/runs_summary.csv") -> pd.DataFrame:
+    """
+    Aggregates experiment runs by task, model, tuned flag, and metric,
+    returning a ranked summary DataFrame and optionally saving it to CSV.
+    """
+    runs = pd.read_csv(runs_csv_path, dtype={"run": str})
+    if runs.empty:
+        return pd.DataFrame()
+
+    rows = []
+    group_cols = [c for c in ["task", "model", "tuned", "metric"] if c in runs.columns]
+
+    for keys, grp in runs.groupby(group_cols, dropna=False):
+        if not isinstance(keys, tuple):
+            keys = (keys,)
+        record = dict(zip(group_cols, keys))
+
+        best_idx = grp["mean"].idxmax()
+        best_row = grp.loc[best_idx]
+
+        record["n_runs"] = len(grp)
+        record["best_mean"] = float(best_row["mean"])
+        record["avg_mean"] = float(grp["mean"].mean())
+        record["best_std"] = float(best_row["std"]) if "std" in best_row and pd.notna(best_row["std"]) else None
+        record["best_run"] = str(best_row["run"])
+        if "tuned_params" in best_row:
+            record["best_tuned_params"] = best_row["tuned_params"]
+
+        rows.append(record)
+
+    summary = pd.DataFrame(rows)
+    if not summary.empty:
+        summary = summary.sort_values(["task", "best_mean"], ascending=[True, False]).reset_index(drop=True)
+
+    if output_csv_path:
+        summary.to_csv(output_csv_path, index=False)
+
+    return summary
+
+#def save_scores(path: str, row: dict) -> pd.DataFrame:
+#    """Appends one run to the CSV at `path` (created if needed) and returns all runs."""
+#    runs = pd.read_csv(path, dtype={"run": str}) if os.path.exists(path) else pd.DataFrame()
+#    runs = pd.concat([runs, pd.DataFrame([row])], ignore_index=True)
+#    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+#    runs.to_csv(path, index=False)
+#    return runs
+
+
+def generate_test_submission(
+    ids,
+    clf_preds,
+    output_path: str = "results/sample_submission.csv",
+    id_col: str = "ID",
+):
+    """Generates the final test submission CSV with repeat_purchase_90d predictions."""
+    sub_df = pd.DataFrame({
+        id_col: ids,
+        "repeat_purchase_90d": clf_preds,
+    })
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    sub_df.to_csv(output_path, index=False)
+    print(f"Test submission successfully saved to: {output_path}")

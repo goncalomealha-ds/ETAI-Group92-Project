@@ -1,193 +1,426 @@
-import sys
-import yaml
-import optuna
+"""
+main.py - Pipeline execution entry point for both Classification and Regression with Tuning & Feature Selection.
+"""
+
 from datetime import datetime
-import shutil
-import tempfile
-import pandas as pd
+import os
 from pathlib import Path
+import joblib
+import yaml
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import TimeSeriesSplit
 
-from src.data import load_data, load_and_join
-from src.classification import build_model, build_pipeline
-from src.evaluate import evaluate, fairness_report, oof_classification_report, cross_validate_pipeline, cv_report, build_scorers, corrected_paired_test
-from src.results import save_run
-from src.preprocessing import (
-    clean_dataset, split_features_target, split_dev_test, add_engineered_features, drop_duplicate_rows
+from src.data import load_datasets
+from src.preparation import DataPreparation
+from src.preprocessing import split_features_target
+from src.classification import build_classification_pipeline as build_clf_pipeline
+from src.regression import build_regression_pipeline as build_reg_pipeline
+from src.evaluate import (
+    build_scorers,
+    cross_validate_pipeline,
+    cv_report,
+    oof_classification_report,
+    oof_regression_report,
 )
-from src.tuning import *
-from sklearn.model_selection import StratifiedKFold
-#from src.tuning import tune_pipeline, nested_cross_validate, tuning_report
-from src.results import save_scores
+from src.tuning import tune_pipeline, nested_cross_validate, tuning_report
+from src.results import save_run, generate_test_submission, save_scores, summarize_runs
 
 
-def load_config(path: str = "config.yaml") -> dict:
-    with open(path, "r") as f:
-        return yaml.safe_load(f)
+def _build_score_row(
+    run_id: str,
+    task: str,
+    target: str,
+    model_cfg: dict,
+    sel_cfg: dict,
+    prep_config: dict,
+    cv_strategy: str,
+    selection_metric: str,
+    fold_scores: pd.DataFrame,
+    tuned: bool,
+    study=None,
+    threshold: float | None = None,
+) -> dict:
+    """Builds a standardized scoreboard row for either classification or regression."""
+    val_scores = fold_scores["validation"]
+    return {
+        "run": run_id,
+        "task": task,
+        "target": target,
+        "cv_strategy": cv_strategy,
+        "model": model_cfg.get("type", "unknown"),
+        "tuned": tuned,
+        "threshold": threshold,
+        "encoder": prep_config.get("encoder"),
+        "scaler": prep_config.get("scaler"),
+        "feature_selection": (
+            f"min_votes {sel_cfg.get('min_votes', 2)}" if sel_cfg.get("enabled") else "off"
+        ),
+        "params": str(model_cfg.get("params", {})),
+        "tuned_params": str(study.best_params) if (tuned and study is not None) else "",
+        "metric": selection_metric,
+        "mean": float(val_scores.mean()),
+        "std": float(val_scores.std(ddof=1)) if len(val_scores) > 1 else 0.0,
+        **{f"fold_{i}": float(score) for i, score in enumerate(val_scores, start=1)},
+    }
 
-def main(config_path: str = "config.yaml"):
-    config = load_config(config_path)
-    run = datetime.now().strftime("%Y%m%d_%H%M%S")
-    model_type = config["model"]["type"]
-    df_raw = load_and_join(config["data"])
-    #df_raw = load_data(config["data"]["path"])
-    #df_raw = load_and_join(
-    #config["data"],
-    #code_columns=["island", "commercial_region", "address"])
-    df_clean = clean_dataset(df_raw, config["diagnostics"])
-    print("df_clean rows", len(df_clean))
-    print("df_clean columns", df_clean.columns)
-    print("is df_clean null",df_clean.isna().values.any())
-    print("columns with null in df_clean", df_clean.isnull().sum())
-    df_clean = drop_duplicate_rows(df_clean, config["diagnostics"].get("id_column"))
 
-    mnar_sources = config["preprocessing"].get("mnar_indicator_sources", [])
-    X, y = split_features_target(df_clean, config["data"], mnar_sources)
+def main():
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-    # From here on, every decision uses the development set only; the test set stays locked.
-    print("Target present:", y is not None)
+    # 1. Load the configuration YAML file
+    config_path = Path("config.yaml")
+    with open(config_path, "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
 
-    X_dev, X_test, y_dev, y_test = split_dev_test(
-        X, y,
-        test_size=config["test_set"]["size"],
-        random_state=config["test_set"]["random_state"],
+    print("=== 1. LOADING DATASETS ===")
+    df_train_raw, df_test_raw = load_datasets(config)
+    print(f"Loaded raw train set: {df_train_raw.shape}")
+    print(f"Loaded raw test set:  {df_test_raw.shape}")
+
+    # 2. Initialize business preparation (shared)
+    print("\n=== 2. RUNNING DATA PREPARATION ===")
+    prep = DataPreparation(config)
+    df_train_clean = prep.fit_transform(df_train_raw)
+    df_test_clean = prep.transform(df_test_raw)
+
+    date_col = config.get("preparation", {}).get("date_column", "purchase_date")
+    if date_col in df_train_clean.columns:
+        df_train_clean = df_train_clean.sort_values(by=date_col).reset_index(drop=True)
+        print(f"Train dataset sorted chronologically by '{date_col}'.")
+
+    print(f"Prepared clean train set: {df_train_clean.shape}")
+    print(f"Prepared clean test set:  {df_test_clean.shape}")
+
+    prep_config = config["preprocessing"]
+    prep_cfg = config["preparation"]
+    output_cfg = config.get("output", {})
+    scoreboard_path = output_cfg.get("scoreboard", "results/runs.csv")
+
+    # 3. Split Features and Targets for both tasks
+    target_clf = prep_cfg["target_classification"]
+    X_train_clf, y_train_clf, extras_train_clf = split_features_target(df_train_clean, prep_cfg, target_clf)
+    X_test_clf, y_test_clf, extras_test_clf = split_features_target(df_test_clean, prep_cfg, target_clf)
+
+    target_reg = prep_cfg["target_regression"]
+    X_train_reg, y_train_reg, extras_train_reg = split_features_target(df_train_clean, prep_cfg, target_reg)
+    X_test_reg, y_test_reg, extras_test_reg = split_features_target(df_test_clean, prep_cfg, target_reg)
+
+    print(f"\nTraining features shape (X): {X_train_clf.shape}")
+    print(f"Classification Target shape (y): {y_train_clf.shape}")
+    print(f"Regression Target shape (y):     {y_train_reg.shape}")
+
+    # 4. Configurations for CV, Tuning and Feature Selection
+    cv_config = config.get("cross_validation", {"n_splits": 5})
+    tscv = TimeSeriesSplit(n_splits=cv_config.get("n_splits", 5))
+
+    tuning_config = config.get("tuning", {"enabled": False})
+    tuning_enabled = tuning_config.get("enabled", False)
+    n_trials = tuning_config.get("n_trials", 20)
+    random_state = tuning_config.get("random_state", 42)
+    search_spaces = tuning_config.get("search_spaces", {})
+
+    # Global feature selection config (fallback if task-specific is missing)
+    global_fs_config = config.get("feature_selection", {"enabled": False})
+
+    # ==========================================
+    # TASK 1: CLASSIFICATION (`repeat_purchase_90d`)
+    # ==========================================
+    print("\n=== 3. TRAINING & EVALUATING CLASSIFICATION TASK ===")
+    clf_config = config.get("classification", {})
+    clf_model_cfg = clf_config.get("model", {"type": "logistic_regression", "params": {}})
+    clf_sel_cfg = clf_config.get("selection", global_fs_config)
+
+    clf_pipeline = build_clf_pipeline(
+        preprocessing_config=prep_config,
+        model_config=clf_model_cfg,
+        selection_config=clf_sel_cfg,
     )
 
-    cv_config = config["cv"]
-    shuffle = cv_config.get("shuffle", True)
-    cv = StratifiedKFold(n_splits=cv_config["n_splits"], shuffle=shuffle,
-                         random_state=cv_config.get("random_state") if shuffle else None)
-    metrics = cv_config["metrics"]
-    selection_metric = cv_config["selection_metric"]
-    selection_config = config.get("feature_selection") or {}
-    selection_enabled = selection_config.get("enabled")
-    scorers = build_scorers(metrics)
-    n_jobs = cv_config.get("n_jobs", 1)
-    print(f"Model: {model_type}   |   selection metric: {selection_metric}   |   "
-          f"{cv_config['n_splits']}-fold CV   |   feature selection: "
-          f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
-    print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
+    clf_metrics = ["roc_auc", "accuracy", "f1"]
+    clf_scorers = build_scorers(clf_metrics)
+    selection_metric_clf = "f1"
 
-    cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")       
-    pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir)  
-    floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"})
-    floor_scores, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv,
-                                              {selection_metric: scorers[selection_metric]}, selection_metric, n_jobs)
-    fold_scores, oof_proba = cross_validate_pipeline(pipeline, X_dev, y_dev, cv, scorers, selection_metric, n_jobs)
-    floor, untuned = floor_scores["validation"].mean(), fold_scores["validation"].mean()
+    model_type_clf = clf_model_cfg.get("type", "logistic_regression")
+    search_space_clf = search_spaces.get(model_type_clf, {}) if tuning_enabled else {}
+    clf_tuned_active = bool(tuning_enabled and search_space_clf)
+    clf_study = None
 
-    print("\nDefault hyperparameters (config.yaml)")
-    print(f"  {selection_metric}: {untuned:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
-          f"train-validation gap: {fold_scores['gap'].mean():+.3f}   no-model floor: {floor:.3f}")
-    report = (f"Hyperparameters from config.yaml: {config['model'].get('params')}\n\n"
-              + cv_report(fold_scores, metrics, selection_metric, "Cross-validation")
-              + f"\n\nNo-model floor (dummy, same folds): {selection_metric} = {floor:.3f}")
-    final_scores = fold_scores
-
-    tuning_config = config.get("tuning", {})
-    tuning_enabled = tuning_config.get("enabled", False)
-    if tuning_enabled:
-        search_spaces = tuning_config.get("search_spaces") or {}
-        if model_type not in search_spaces:
-            raise ValueError(f"tuning is enabled but config.yaml has no tuning.search_spaces for "
-                             f"'{model_type}'. Add one, or set tuning.enabled: false.")
-        search_space = search_spaces[model_type]
-        n_trials = tuning_config["n_trials"]
-        tuning_seed = tuning_config["random_state"]
-        optuna.logging.set_verbosity(optuna.logging.WARNING)
-        inner_cv = StratifiedKFold(n_splits=tuning_config["n_splits"], shuffle=True, random_state=tuning_seed)
-
-        # Honest estimate on the same outer folds; its out-of-fold probabilities feed the reports.
-        print(f"\nTuning ({n_trials} trials, nested CV) ... this takes a while", flush=True)
-        final_scores, oof_proba = nested_cross_validate(
-            pipeline, X_dev, y_dev, cv, inner_cv, scorers, selection_metric,
-            search_space, n_trials, tuning_seed, n_jobs=n_jobs,
+    if clf_tuned_active:
+        print(f"Running Optuna tuning for classification model ({model_type_clf}) with {n_trials} trials...")
+        clf_fold_scores, clf_oof_preds = nested_cross_validate(
+            pipeline=clf_pipeline,
+            X=X_train_clf,
+            y=y_train_clf,
+            outer_cv=tscv,
+            inner_cv=tscv,
+            scorers=clf_scorers,
+            selection_metric=selection_metric_clf,
+            search_space=search_space_clf,
+            n_trials=n_trials,
+            random_state=random_state,
+            n_jobs=-1,
+            task_type="classification",
         )
-        print(f"  {selection_metric}: {final_scores['validation'].mean():.3f} ± "
-              f"{final_scores['validation'].std(ddof=1):.3f}   (honest estimate of the tuned model)")
-        report += "\n\n" + cv_report(final_scores, metrics, selection_metric,
-                                     "Nested cross-validation (the tuning procedure, estimated honestly)")
-
-        # The hyperparameters that are kept: the same procedure, once, on all development rows.
-        pipeline, study = tune_pipeline(pipeline, X_dev, y_dev, inner_cv, scorers[selection_metric],
-                                        search_space, n_trials, tuning_seed, n_jobs=n_jobs)
-        print("  Chosen hyperparameters:")
-        for name, value in study.best_params.items():
-            print(f"    {name.replace('model__', ''):<20s} {value:.4g}" if isinstance(value, float)
-                  else f"    {name.replace('model__', ''):<20s} {value}")
-        report += "\n\n" + tuning_report(study, final_scores, selection_metric)
-    
-    print(f"\nAll metrics ({'tuned model' if tuning_enabled else 'default hyperparameters'}, mean ± std)")
-    for name in metrics:
-        print(f"  {name:<18s} {final_scores[name].mean():.3f} ± {final_scores[name].std(ddof=1):.3f}")
-    report += "\n\n" + oof_classification_report(y_dev, oof_proba)
-    #report += "\n" + fairness_report(y_dev, oof_proba, extras_dev, sensitive_attr=config["data"]["sensitive_attr"])
-
-    pipeline.fit(X_dev, y_dev)
-    new_path = config["data"].get("new_path")
-    if new_path:
-        df_new_raw = load_data(new_path)
-        df_new = clean_dataset(df_new_raw, config["diagnostics"])   # no drop_duplicate_rows
-        ids = df_new[config["diagnostics"]["id_column"]].values
-
-        X_new, _, _ = split_features_target(df_new, config["data"], mnar_sources)
-        X_new = X_new.reindex(columns=X_dev.columns)
-
-        proba = pipeline.predict_proba(X_new)[:, 1]
-        pred = (proba >= 0.5).astype(int)
-
-        assert len(proba) == len(df_new_raw), "rows out must equal rows in"
-
-        out = pd.DataFrame({"id": ids, "probability": proba, "prediction": pred})
-        out_path = config.get("output", {}).get("predictions", "results/predictions.csv")
-        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-        out.to_csv(out_path, index=False)
-        print(f"Predictions for {len(out)} people saved to {out_path}")
-    refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
-    if selection_enabled:
-        all_features = pipeline.named_steps["prep"].get_feature_names_out()
-        kept = pipeline.named_steps["select"].get_feature_names_out(all_features)
-        refit += f"\nFeatures kept: {len(kept)} of {len(all_features)}: {', '.join(kept)}"
-    report += "\n" + refit + "\n"
-
-    row = {"run": run, "data": config["data"]["train_path"], "model": model_type, "tuned": tuning_enabled,
-           "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
-           "feature_selection": (f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off"),
-           "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
-           "metric": selection_metric, "mean": final_scores["validation"].mean(),
-           "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
-           **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
-    runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
-    same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
-    board = (same.sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "encoder", "scaler", "mean", "std", "untuned", "floor"]]
-             .rename(columns={"mean": selection_metric})
-             .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-    print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")
-    report += f"\nScoreboard:\n{board}\n"
-
-    fold_cols = [c for c in same.columns if c.startswith("fold_")]
-    others = same[same["run"] != run].dropna(subset=fold_cols)
-    if len(others):
-        best = others.sort_values("mean", ascending=False).iloc[0]
-        k = len(fold_cols)
-        test = corrected_paired_test(
-            row_scores := [row[c] for c in fold_cols],
-            best[fold_cols].astype(float).values,
-            test_train_ratio=1 / (k - 1),
+        final_clf_pipeline, clf_study = tune_pipeline(
+            clf_pipeline,
+            X_train_clf,
+            y_train_clf,
+            tscv,
+            clf_scorers[selection_metric_clf],
+            search_space_clf,
+            n_trials,
+            random_state,
+            n_jobs=-1,
         )
-        comparison = (
-            f"\nCorrected paired t-test: this run ({run}) vs best earlier run ({best['run']}), "
-            f"{selection_metric}\n"
-            f"  mean diff = {test['mean_diff']:+.4f}  wins = {test['wins']}  "
-            f"t = {test['t']:.2f}  p = {test['p_value']:.3f}"
+        clf_cv_text = tuning_report(clf_study, clf_fold_scores, selection_metric_clf)
+    else:
+        print("Running standard cross-validation (tuning disabled or no search space)...")
+        clf_fold_scores, clf_oof_preds = cross_validate_pipeline(
+            pipeline=clf_pipeline,
+            X=X_train_clf,
+            y=y_train_clf,
+            cv=tscv,
+            scorers=clf_scorers,
+            selection_metric=selection_metric_clf,
+            task_type="classification",
+            n_jobs=-1,
         )
-        print(comparison)
-        report += comparison + "\n"
+        clf_cv_text = cv_report(clf_fold_scores, clf_metrics, selection_metric_clf, "Classification CV Report")
+        final_clf_pipeline = clf_pipeline
 
-    shutil.rmtree(cache_dir, ignore_errors=True)
-    path = save_run(config.get("output", {}).get("results_dir", "results"), run, config, report)
-    print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}")
+    clf_oof_text = oof_classification_report(y_train_clf, clf_oof_preds)
+    print("\n" + clf_cv_text)
+    print("\n" + clf_oof_text)
+
+    # Save classification run to scoreboard CSV
+    clf_score_row = _build_score_row(
+        run_id=run_id,
+        task="classification",
+        target=target_clf,
+        model_cfg=clf_model_cfg,
+        sel_cfg=clf_sel_cfg,
+        prep_config=prep_config,
+        cv_strategy="TimeSeriesSplit",
+        selection_metric=selection_metric_clf,
+        fold_scores=clf_fold_scores,
+        tuned=clf_tuned_active,
+        study=clf_study,
+        threshold=0.50,
+    )
+    save_scores(scoreboard_path, clf_score_row)
+    print(f"Saved classification scores to '{scoreboard_path}'.")
+
+    # Fit final classification model once
+    print("Fitting final classification model on full training set...")
+    final_clf_pipeline.fit(X_train_clf, y_train_clf)
+
+    # Save fitted classification model
+    clf_model_path = output_cfg.get("clf_model_path", "models/clf_model.joblib")
+    os.makedirs(os.path.dirname(clf_model_path) or ".", exist_ok=True)
+    if hasattr(final_clf_pipeline, "set_params"):
+        try:
+            final_clf_pipeline.set_params(memory=None)
+        except ValueError:
+            pass
+    joblib.dump(final_clf_pipeline, clf_model_path)
+
+    # Save classification run with pipeline and feature names AFTER fitting
+    save_run(
+        "results",
+        config,
+        f"{clf_cv_text}\n\n{clf_oof_text}",
+        task_name="classification",
+        pipeline=final_clf_pipeline,
+        feature_names=X_train_clf.columns.tolist(),
+    )
+
+    test_preds_clf_prob = (
+        final_clf_pipeline.predict_proba(X_test_clf)[:, 1]
+        if hasattr(final_clf_pipeline, "predict_proba")
+        else final_clf_pipeline.predict(X_test_clf)
+    )
+
+    # Apply standard 0.50 decision threshold
+    test_preds_clf_binary = (test_preds_clf_prob >= 0.50).astype(int)
+    print("Test classification predictions generated using threshold: 0.50")
+
+    # ==========================================
+    # TASK 2: REGRESSION (`spend_next_90d`)
+    # ==========================================
+    print("\n=== 4. TRAINING & EVALUATING REGRESSION TASK ===")
+    reg_config = config.get("regression", {})
+    reg_model_cfg = reg_config.get("model", {"type": "hist_gradient_boosting", "params": {}})
+    reg_sel_cfg = reg_config.get("selection", global_fs_config)
+
+    reg_pipeline = build_reg_pipeline(
+        preprocessing_config=prep_config,
+        model_config=reg_model_cfg,
+        selection_config=reg_sel_cfg,
+    )
+
+    repeat_mask = y_train_clf == 1
+    X_train_reg_filtered = X_train_reg[repeat_mask]
+    y_train_reg_filtered = y_train_reg[repeat_mask]
+
+    print(f"Training regression model on {sum(repeat_mask)} repeat buyers (filtered from {len(y_train_clf)} total).")
+
+    if len(y_train_reg_filtered) > 0:
+        reg_metrics = ["neg_root_mean_squared_error", "neg_mean_absolute_error", "r2"]
+        reg_scorers = build_scorers(reg_metrics)
+        selection_metric_reg = "neg_root_mean_squared_error"
+
+        model_type_reg = reg_model_cfg.get("type", "hist_gradient_boosting")
+        search_space_reg = search_spaces.get(model_type_reg, {}) if tuning_enabled else {}
+        reg_tuned_active = bool(tuning_enabled and search_space_reg)
+        reg_study = None
+
+        if reg_tuned_active:
+            print(f"Running Optuna tuning for regression model ({model_type_reg}) with {n_trials} trials...")
+            reg_fold_scores, reg_oof_preds = nested_cross_validate(
+                pipeline=reg_pipeline,
+                X=X_train_reg_filtered,
+                y=y_train_reg_filtered,
+                outer_cv=tscv,
+                inner_cv=tscv,
+                scorers=reg_scorers,
+                selection_metric=selection_metric_reg,
+                search_space=search_space_reg,
+                n_trials=n_trials,
+                random_state=random_state,
+                n_jobs=-1,
+                task_type="regression",
+            )
+            final_reg_pipeline, reg_study = tune_pipeline(
+                reg_pipeline,
+                X_train_reg_filtered,
+                y_train_reg_filtered,
+                tscv,
+                reg_scorers[selection_metric_reg],
+                search_space_reg,
+                n_trials,
+                random_state,
+                n_jobs=-1,
+            )
+            reg_cv_text = tuning_report(reg_study, reg_fold_scores, selection_metric_reg)
+        else:
+            print("Running standard cross-validation for regression...")
+            reg_fold_scores, reg_oof_preds = cross_validate_pipeline(
+                pipeline=reg_pipeline,
+                X=X_train_reg_filtered,
+                y=y_train_reg_filtered,
+                cv=tscv,
+                scorers=reg_scorers,
+                selection_metric=selection_metric_reg,
+                task_type="regression",
+                n_jobs=-1,
+            )
+            reg_cv_text = cv_report(reg_fold_scores, reg_metrics, selection_metric_reg, "Regression CV Report")
+            final_reg_pipeline = reg_pipeline
+
+        reg_oof_text = oof_regression_report(y_train_reg_filtered, reg_oof_preds)
+        print("\n" + reg_cv_text)
+        print("\n" + reg_oof_text)
+
+        # Save regression run to scoreboard CSV
+        reg_score_row = _build_score_row(
+            run_id=run_id,
+            task="regression",
+            target=target_reg,
+            model_cfg=reg_model_cfg,
+            sel_cfg=reg_sel_cfg,
+            prep_config=prep_config,
+            cv_strategy="TimeSeriesSplit",
+            selection_metric=selection_metric_reg,
+            fold_scores=reg_fold_scores,
+            tuned=reg_tuned_active,
+            study=reg_study,
+            threshold=None,
+        )
+        save_scores(scoreboard_path, reg_score_row)
+        print(f"Saved regression scores to '{scoreboard_path}'.")
+
+        # Fit final regression model first so selector attributes (support_) are populated
+        print("Fitting final regression model on repeat buyers...")
+        final_reg_pipeline.fit(X_train_reg_filtered, y_train_reg_filtered)
+
+        # Save fitted regression model
+        reg_model_path = output_cfg.get("reg_model_path", "models/reg_model.joblib")
+        os.makedirs(os.path.dirname(reg_model_path) or ".", exist_ok=True)
+        if hasattr(final_reg_pipeline, "set_params"):
+            try:
+                final_reg_pipeline.set_params(memory=None)
+            except ValueError:
+                pass
+        joblib.dump(final_reg_pipeline, reg_model_path)
+
+        # Save regression run with pipeline and feature names AFTER fitting
+        save_run(
+            "results",
+            config,
+            f"{reg_cv_text}\n\n{reg_oof_text}",
+            task_name="regression",
+            pipeline=final_reg_pipeline,
+            feature_names=X_train_reg_filtered.columns.tolist(),
+        )
+
+        raw_spend_preds = final_reg_pipeline.predict(X_test_reg)
+        clipped_spend_preds = np.clip(raw_spend_preds, 0.0, None)
+        test_preds_reg = clipped_spend_preds * test_preds_clf_binary
+    else:
+        print("Warning: No repeat buyers found in training data for regression!")
+        test_preds_reg = np.zeros(len(X_test_reg))
+
+    # ==========================================
+    # 5. GENERATING TEST SUBMISSION
+    # ==========================================
+    print("\n=== 5. GENERATING TEST SUBMISSION ===")
+    os.makedirs("results", exist_ok=True)
+
+    id_col = prep_cfg.get("id_column", "ID")
+    test_ids = df_test_clean[id_col].values if id_col in df_test_clean.columns else range(len(X_test_clf))
+    submission_path = output_cfg.get("submission_path", "results/sample_submission.csv")
+    reg_pred_path = output_cfg.get("regression_predictions_path", "results/regression_predictions.csv")
+
+    generate_test_submission(
+        ids=test_ids,
+        clf_preds=test_preds_clf_binary,
+        output_path=submission_path,
+        id_col=id_col,
+    )
+
+    os.makedirs(os.path.dirname(reg_pred_path) or ".", exist_ok=True)
+    pd.DataFrame({
+        id_col: test_ids,
+        "repeat_purchase_90d": test_preds_clf_binary,
+        "spend_next_90d": test_preds_reg,
+    }).to_csv(reg_pred_path, index=False)
+
+    # ==========================================
+    # 6. SCOREBOARD SUMMARY
+    # ==========================================
+    summary_csv_path = output_cfg.get("scoreboard_summary", "results/runs_summary.csv")
+    if Path(scoreboard_path).exists():
+        summary_df = summarize_runs(
+            runs_csv_path=scoreboard_path,
+            output_csv_path=summary_csv_path,
+        )
+        if not summary_df.empty:
+            display_cols = [
+                c for c in ["model", "tuned", "metric", "n_runs", "best_mean", "avg_mean", "best_std", "best_run"]
+                if c in summary_df.columns
+            ]
+
+            print("\n=== TOP CLASSIFICATION MODELS ===")
+            clf_top = summary_df[summary_df["task"] == "classification"].head(5)
+            print(clf_top[display_cols].to_string(index=False) if not clf_top.empty else "No classification runs yet.")
+
+            print("\n=== TOP REGRESSION MODELS ===")
+            reg_top = summary_df[summary_df["task"] == "regression"].head(5)
+            print(reg_top[display_cols].to_string(index=False) if not reg_top.empty else "No regression runs yet.")
+
+    print("Pipeline execution completed successfully!")
+
 
 if __name__ == "__main__":
-    config_path = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
-    main(config_path)
+    main()

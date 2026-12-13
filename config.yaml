@@ -1,127 +1,170 @@
-# Baseline pipeline configuration.
-# Nothing here is hardcoded in the source files below -- everything tunable lives in this one place.
-
 data:
   train_path: "data/train.csv"
-  customers_path: "data/clientes.csv"
-  join_key: "customer_id"
-  customer_columns: ["customer_id", "customer_since_year", "commercial_region", "island", "address"]
-  target: "repeat_purchase_90d"
+  test_path: "data/test.csv"
+  clientes_path: "data/clientes.csv"
+  customer_cols:
+    - "customer_id"
+    - "customer_since_year"
+    - "commercial_region"
+
+preparation:
+  target_classification: "repeat_purchase_90d"
+  target_regression: "spend_next_90d"
   id_column: "ID"
-  group_column: "customer_id"          # grouped split and CV, avoids leakage between rows of the same customer
-  drop_columns: ["ID", "random_noise", "address", "commercial_zone", "warehouse", "spend_next_90d"]
-  # spend_next_90d is the regression target (it describes the future): never a classification feature
-split:
-  test_size: 0.2
-  random_state: 42
-  grouped: true                        # GroupShuffleSplit on customer_id
+  customer_id_column: "customer_id"
+  date_column: "purchase_date"
+  current_spend_column: "Total a Pagar"
+  tenure_column: "customer_tenure_days"
+  
+  drop_columns:
+    - "random_noise"
+    - "commercial_zone"
+    - "warehouse"
 
-test_set:
-  size: 0.2
-  random_state: 42
 
-cv:
-  n_splits: 5
-  grouped: true                        # StratifiedGroupKFold
-  shuffle: true
-  random_state: 42
-  metrics: ["accuracy", "balanced_accuracy", "precision", "recall", "f1", "fbeta_2", "roc_auc", "average_precision"]
-  selection_metric: "f1" 
-  n_jobs: 1
+  sentinel_masking:
+    billion_scale_cols:
+      - "spend_365d"
+      - "prior_mean_purchase_value"
+    negative_interval_cols:
+      - "days_since_previous_purchase"
+      - "prior_mean_gap_days"
 
-diagnostics:
-  id_column: "id"
-  sentinel_values: [1000000000]
-  sentinel_columns: ["prior_mean_purchase_value", "spend_365d"]
-  drop_empty_rows_threshold: 0.5
-  # columns that load as text purely because a placeholder token (see placeholder_tokens below)
-  # shows up somewhere in them
-  placeholder_tokens: ["-", "?", "n/a", "N/A", "na", "NA", ""]
-  datetime_str_columns: ["purchase_date"]
-  sign_corrections: ["prior_mean_purchase_value", "spend_365d"]
-  validity_rules:
-    days_since_previous_purchase: {min: 0}
-    prior_mean_gap_days: {min: 0}
-    prior_mean_purchase_value: {min: 0}
-    prior_total_spend: {min: 0}
-    spend_365d: {min: 0}
-  consistency_checks:                  # create *_inconsistent flags, do not drop rows
-    - {name: max_gt_total,  left: prior_max_purchase_value,  op: ">", right: prior_total_spend, when: "prior_purchase_count > 1"}
-    - {name: mean_gt_total, left: prior_mean_purchase_value, op: ">", right: prior_total_spend, when: "prior_purchase_count > 1"}
-  # multicollinearity casualties (see the EDA notebook's correlation heatmap + VIF section) --
-  # also listed in data.drop_columns above; kept here too so preprocessing.py doesn't need
-  # to reach into the data: section to know what to drop
-  redundant_columns: ["customer_since_year", "island"]
+  categorical_modes:
+    commercial_region: "Region RG17: We Will See Later"
+    transport_method: "Maybe Tomorrow Delivery 72"
+    payment_type: "Maybe Tomorrow Payment 7"
+    salesperson: "VLOOKUP Master 1"
 
-outliers:
-  strategy: "winsorize"                # none | winsorize | clip_iqr
-  fit_on: "train"                      # limits are learned in fit() and reused in transform()
-  order: "after_sentinel_cleaning"     # sentinels and negatives become NaN before capping
-  add_flag: true                       # adds <col>_was_capped
-  columns:
-    spend_365d:                {lower_q: 0.0, upper_q: 0.99}
-    prior_mean_purchase_value: {lower_q: 0.0, upper_q: 0.99}
+  rare_frequency_thresholds:
+    transport_method: 20
+    commercial_region: 20
+
+  fixed_rare_categories:
+    payment_type:
+      - "Maybe Tomorrow Payment 3"
+      - "Maybe Tomorrow Payment 4"
+      - "Maybe Tomorrow Payment 11"
+    salesperson:
+      - "VLOOKUP Master 5"
+      - "VLOOKUP Master 8"
+
+  winsorize_features:
+    - "Total a Pagar"
+    - "Total Bruto"
+    - "Total Liquido"
+    - "Total Desc_ Linha"
+    - "Custo"
+    - "prior_total_spend"
+    - "prior_max_purchase_value"
+    - "spend_30d"
+    - "spend_90d"
+    - "spend_180d"
+    - "spend_365d"
+
+  tolerance: 0.01
+  billion_threshold: 100000000.0  # 1e8
+  upper_quantile: 0.99
+  ghost_null_threshold: 24
+
 
 preprocessing:
-  # options: "onehot" | "ordinal" | "count" | "target"
-  encoder: "target"      # compact (1 column per feature) and informative; sklearn's version cross-fits, so no leak
-  encoder_target_type: "binary"
-  # options: "none" | "standard" | "minmax" | "robust"
-  scaler: "robust"       # median/IQR: the few extreme counts (e.g. priors_count) don't set the scale for everyone
-  numeric_features: ['Total a Pagar', 'Total Bruto', 'Total Liquido', 'Total Imp_',
-       'Total Portes', 'Total Desc_ Global', 'Total Desc_ Linha', 'Custo',
-       'N_ Detalhes', 'invoice_count_current_purchase',
-       'days_since_previous_purchase', 'customer_tenure_days', 
-       'prior_purchase_count', 'prior_total_spend',
-       'prior_mean_purchase_value', 'prior_std_purchase_value',
-       'prior_min_purchase_value', 'prior_max_purchase_value',
-       'prior_mean_gap_days', 'prior_std_gap_days', 'purchase_count_30d',
-       'spend_30d', 'purchase_count_90d', 'spend_90d', 'purchase_count_180d',
-       'spend_180d', 'purchase_count_365d', 'spend_365d']
-  categorical_features: ['payment_type', 'salesperson', 'transport_method',
-       'document_series', 'commercial_region']
-  # MNAR-diagnosed columns (see diagnostics above / the EDA notebook's mechanism test) get an
-  # extra "_was_missing" flag alongside their imputed value, so the model can still see the
-  # pattern even though the fill itself is just a median/mode
-  grouping:                            # thresholds learned on train only
-    transport_method: {rare_min_rows: 20, segments: ["Free", "Paid", "Mixed", "Missing", "Other"]}
-    island:           {rare_min_rows: 50}
-  mnar_indicator_sources: ["prior_mean_purchase_value", "spend_365d", "payment_type", "transport_method"]
-  # seed for the target encoder's internal cross-fitting (week 4: sklearn's TargetEncoder)
+  encoder: "onehot"              # Options: "onehot", "ordinal"
+  scaler: "robust"               # Options: "robust", "standard", "minmax", "none"
   random_state: 42
-  imputation:
-    numeric_strategy: "median"        # applies to age, juv_fel_count, juv_misd_count, juv_other_count, priors_count
-    categorical_strategy: "most_frequent"   # applies to sex, age_cat, c_charge_degree
 
-model:
-  type: "hist_gradient_boosting"     # dummy | logistic_regression | decision_tree | random_forest | oblique_random_forest | adaboost | gradient_boosting | hist_gradient_boosting | xgboost
-  params:
-     random_state: 42
-     n_jobs: -1
-  # Other models' params, to swap in:
-  # decision_tree:          {random_state: 42}
-  # logistic_regression:    {max_iter: 2000}
-  # oblique_random_forest:  {n_estimators: 200, n_components: 10, random_state: 42, n_jobs: -1}
-  # adaboost:               {max_depth: 1, n_estimators: 200, learning_rate: 1.0, random_state: 42}
-  # random forest:          {n_estimators: 200, random_state: 42, n_jobs: -1} 
-  # hist_gradient_boosting: {random_state: 42, class_weight: balanced}
-  # xgboost:               {random_state: 42, n_jobs: -1}
+  numeric_features:
+    - "Total a Pagar"
+    - "Total Bruto"
+    - "Total Liquido"
+    - "Total Imp_"
+    - "Total Portes"
+    - "Total Desc_ Global"
+    - "Total Desc_ Linha"
+    - "Custo"
+    - "N_ Detalhes"
+    - "invoice_count_current_purchase"
+    - "days_since_previous_purchase"
+    - "customer_tenure_days"
+    - "prior_purchase_count"
+    - "prior_total_spend"
+    - "prior_mean_purchase_value"
+    - "prior_std_purchase_value"
+    - "prior_min_purchase_value"
+    - "prior_max_purchase_value"
+    - "prior_mean_gap_days"
+    - "prior_std_gap_days"
+    - "purchase_count_30d"
+    - "spend_30d"
+    - "purchase_count_90d"
+    - "spend_90d"
+    - "purchase_count_180d"
+    - "spend_180d"
+    - "purchase_count_365d"
+    - "spend_365d"
+    - "customer_since_year"
+    - "purchase_frequency_per_year"
+    - "spend_velocity_90d"
+    - "is_cold_start_customer"
+    - "is_single_purchase_customer"
+
+  categorical_features:
+    - "payment_type"
+    - "salesperson"
+    - "transport_method"
+    - "document_series"
+    - "commercial_region"
+    - "customer_maturity_stage"
+
+
+  imputation:
+    strategy: "constant"  # "passthrough" for models that accept missings
+    fill_value: -1
+
+# Cross-validation configuration
+cross_validation:
+  strategy: "timeseries" # Options: "timeseries", "kfold", etc.
+  n_splits: 5
+
+# Classification Task Configuration
+classification:
+  model:
+    type: "xgboost"  # Options: logistic_regression, random_forest, xgboost, etc.
+    params:
+      random_state: 42
+      #max_iter: 1000
+  selection:
+    enabled: true
+    min_votes: 2
+
+# Regression Task Configuration
+regression:
+  model:
+    type: "xgboost"  # Options: hist_gradient_boosting, gradient_boosting, xgboost, etc.
+    params:
+      random_state: 42
+  selection:
+    enabled: true
+    min_votes: 2
+    
+
+#feature_selection:
+#  enabled: true
+#  min_votes: 2
+#  random_state: 42
 
 output:
-  #results_dir: "results"   # each run's full report is saved here as a timestamped .txt file
-  scoreboard: "results/runs.csv"
+  clf_model_path: "models/clf_model.joblib"
+  reg_model_path: "models/reg_model.joblib"
+  submission_path: "results/sample_submission.csv"
+  regression_predictions_path: "results/regression_predictions.csv"
 
-feature_selection:
-  enabled: true
-  min_votes: 2                                      # 1 (keep almost all) .. 3 (keep only unanimous)
-  random_state: 42
-  search_space:                                     # tuned together with the model when tuning is on
-    select__min_votes: {type: int, low: 1, high: 3}
 
 tuning:
-  enabled: false
+  enabled: true
   n_trials: 30
   n_splits: 5                                       # folds that score each candidate
+  n_jobs: -1
   random_state: 42                                  # seeds the sampler and those folds
   # Keys are Pipeline parameter names. Types: int / float (low, high, log) or categorical (choices).
   # Ensembles take minutes per run: use a small n_trials while testing.
@@ -164,3 +207,9 @@ tuning:
       model__reg_lambda: {type: float, low: 0.01, high: 10.0, log: true}
       model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
       model__gamma: {type: float, low: 0.0, high: 5.0}
+    
+
+
+
+
+

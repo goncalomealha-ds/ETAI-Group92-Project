@@ -1,40 +1,39 @@
-"""Evaluation -- cross-validation"""
+"""
+Evaluation module supporting both classification and regression pipelines,
+including cross-validation metrics and out-of-fold report generation.
+"""
+
 import pandas as pd
 import numpy as np
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, fbeta_score, get_scorer, make_scorer
+from sklearn.metrics import (
+    accuracy_score, classification_report, confusion_matrix,
+    mean_squared_error, mean_absolute_error, r2_score,
+    roc_auc_score, fbeta_score, get_scorer, make_scorer
+)
 from sklearn.model_selection import cross_validate
-from scipy import stats
 
-def cross_validate_pipeline(pipeline, X, y, cv, scorers: dict, selection_metric: str, n_jobs: int = 1):
-    """
-    Fits a fresh copy of `pipeline` (preprocessing included) on each fold's training part and
-    scores it on that fold's validation part, on every metric in `scorers`.
 
-    Returns (fold_scores, oof_proba):
-      - fold_scores: one row per fold with the validation score of every metric, plus the
-        train score and train-validation gap of `selection_metric`;
-      - oof_proba: out-of-fold probability of the positive class for every row, from the
-        fold model that did not train on it. `cv` must be a partition (each row validated
-        exactly once).
-    """
-    scores = cross_validate(pipeline, X, y, cv=cv, scoring=scorers, return_train_score=True,
-                            return_estimator=True, return_indices=True, n_jobs=n_jobs)
-    fold_scores = pd.DataFrame({"fold": range(1, cv.get_n_splits() + 1)})
-    fold_scores["train"] = scores[f"train_{selection_metric}"]
-    fold_scores["validation"] = scores[f"test_{selection_metric}"]
-    fold_scores["gap"] = fold_scores["train"] - fold_scores["validation"]
-    for name in scorers:
-        fold_scores[name] = scores[f"test_{name}"]
+def evaluate_classification_split(y_train, y_train_pred, y_test, y_pred) -> str:
+    """Prints and returns train/test accuracy gap and test classification report."""
+    train_accuracy = accuracy_score(y_train, y_train_pred)
+    test_accuracy = accuracy_score(y_test, y_pred)
+    gap = train_accuracy - test_accuracy
 
-    oof_proba = np.empty(len(X))
-    for model, val_idx in zip(scores["estimator"], scores["indices"]["test"]):
-        oof_proba[val_idx] = model.predict_proba(X.iloc[val_idx])[:, 1]
-    return fold_scores, oof_proba
+    lines = [
+        f"Train accuracy: {train_accuracy:.3f}",
+        f"Test accuracy:  {test_accuracy:.3f}",
+        f"Gap (train - test): {gap:+.3f}",
+        "",
+        "Classification report (test set):",
+        classification_report(y_test, y_pred, zero_division=0)
+    ]
+    return "\n".join(lines)
+
 
 def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, title: str) -> str:
     """Per-fold table and the mean and std of every metric, as text."""
     lines = [
-        f"{title} ({len(fold_scores)} stratified folds, selection metric: {selection_metric})",
+        f"{title} ({len(fold_scores)} folds, selection metric: {selection_metric})",
         "",
         fold_scores.to_string(index=False, float_format=lambda v: f"{v:.3f}"),
         "",
@@ -44,76 +43,83 @@ def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, t
     return "\n".join(lines)
 
 
-def evaluate(y_train, y_train_pred, y_test, y_pred) -> str:
-    """
-    Prints -- and returns as text, so it can also be saved to disk -- train accuracy and test accuracy side by side, plus the usual classification report on the test set.
-    """
-    train_accuracy = accuracy_score(y_train, y_train_pred)
-    test_accuracy = accuracy_score(y_test, y_pred)
-    gap = train_accuracy - test_accuracy
+def oof_classification_report(y_true, oof_proba, threshold: float = 0.5) -> str:
+    """Confusion matrix and classification report of out-of-fold classification predictions (ignoring unvalidated initial NaNs)."""
+    # If oof_proba is 2D (probabilities for each class), take class 1 probability
+    if isinstance(oof_proba, np.ndarray) and oof_proba.ndim > 1:
+        oof_proba = oof_proba[:, 1]
+        
+    valid_mask = ~np.isnan(oof_proba)
+    y_true_valid = np.array(y_true)[valid_mask]
+    oof_proba_valid = oof_proba[valid_mask]
+    
+    y_pred = (oof_proba_valid >= threshold).astype(int)
+    cm = pd.DataFrame(
+        confusion_matrix(y_true_valid, y_pred),
+        index=["true 0", "true 1"],
+        columns=["predicted 0", "predicted 1"]
+    )
+    return (
+        f"Out-of-fold classification predictions (threshold {threshold}, evaluated on {len(y_true_valid)}/{len(y_true)} samples):\n\n"
+        f"{cm.to_string()}\n\n{classification_report(y_true_valid, y_pred, zero_division=0)}"
+    )
 
+
+def oof_regression_report(y_true, oof_preds) -> str:
+    """Performance summary for out-of-fold regression predictions (spend_next_90d, ignoring unvalidated initial NaNs)."""
+    valid_mask = ~np.isnan(oof_preds)
+    y_true_valid = np.array(y_true)[valid_mask]
+    oof_preds_valid = oof_preds[valid_mask]
+
+    rmse = np.sqrt(mean_squared_error(y_true_valid, oof_preds_valid))
+    mae = mean_absolute_error(y_true_valid, oof_preds_valid)
+    r2 = r2_score(y_true_valid, oof_preds_valid)
+    
     lines = [
-        f"Train accuracy: {train_accuracy:.3f}",
-        f"Test accuracy:  {test_accuracy:.3f}",
-        f"Gap (train - test): {gap:+.3f}",
+        f"Out-of-fold regression performance (evaluated on {len(y_true_valid)}/{len(y_true)} samples):",
+        f"  - RMSE: {rmse:.4f}",
+        f"  - MAE:  {mae:.4f}",
+        f"  - R2:   {r2:.4f}"
     ]
-    lines.append("")
-    lines.append("Classification report (test set):")
-    lines.append(classification_report(y_test, y_pred))
-
-    text = "\n".join(lines)
-    print(text)
-    return text
-
-
-def fairness_report(y_true, oof_proba, extras: pd.DataFrame, sensitive_attr: str = "race",
-                    threshold: float = 0.5) -> str:
-    """
-    False positive rate (share of people who did not reoffend but were predicted to) per
-    group of `sensitive_attr`, for the model's out-of-fold predictions and for COMPAS's own
-    score (`score_text` other than "Low" counts as predicted to reoffend), on the same rows.
-    Rows with an unknown group are reported as "unknown". A simple check, not a full audit.
-    """
-    df = extras.copy()
-    df[sensitive_attr] = df[sensitive_attr].astype(object).fillna("unknown")
-    df["y_true"] = pd.Series(y_true).values
-    df["y_pred_model"] = (oof_proba >= threshold).astype(int)
-
-    predictors = [("Our model", "y_pred_model")]
-    if "score_text" in df.columns:
-        df["y_pred_compas"] = (df["score_text"] != "Low").astype(int)
-        predictors.append(("COMPAS's own score", "y_pred_compas"))
-
-    lines = [
-        f"False positive rate by {sensitive_attr} (development set, out-of-fold)",
-        "(share of people who did NOT reoffend, but were predicted to)",
-        "",
-    ]
-    for label, col in predictors:
-        lines.append(f"  {label}:")
-        for group, g in df.groupby(sensitive_attr):
-            negatives = g[g["y_true"] == 0]
-            if len(negatives) == 0:
-                continue
-            fpr = (negatives[col] == 1).mean()
-            lines.append(f"    {group:<20s} FPR = {fpr:.2f}  (n={len(negatives)})")
-        lines.append("")
     return "\n".join(lines)
 
 
-def oof_classification_report(y_true, oof_proba, threshold: float = 0.5) -> str:
-    """Confusion matrix and classification report of the out-of-fold predictions, as text."""
-    y_pred = (oof_proba >= threshold).astype(int)
-    cm = pd.DataFrame(confusion_matrix(y_true, y_pred), index=["true 0", "true 1"],
-                      columns=["predicted 0", "predicted 1"])
-    return (f"Out-of-fold predictions, development set (threshold {threshold}):\n\n"
-            f"{cm.to_string()}\n\n{classification_report(y_true, y_pred, zero_division=0)}")
+def cross_validate_pipeline(pipeline, X, y, cv, scorers: dict, selection_metric: str, task_type: str = "classification", n_jobs: int = 1):
+    """
+    Fits a fresh copy of pipeline on each fold and scores it. 
+    Supports both classification (returns oof probabilities) and regression (returns oof predictions).
+    Initializes OOF results with NaNs to properly handle time-series splits.
+    """
+    scores = cross_validate(
+        pipeline, X, y, cv=cv, scoring=scorers, return_train_score=True,
+        return_estimator=True, return_indices=True, n_jobs=n_jobs
+    )
+    
+    fold_scores = pd.DataFrame({"fold": range(1, cv.get_n_splits() + 1)})
+    fold_scores["train"] = scores[f"train_{selection_metric}"]
+    fold_scores["validation"] = scores[f"test_{selection_metric}"]
+    fold_scores["gap"] = fold_scores["train"] - fold_scores["validation"]
+    
+    for name in scorers:
+        fold_scores[name] = scores[f"test_{name}"]
+
+    # Initialize with NaNs to cleanly support TimeSeriesSplit unvalidated periods
+    if task_type == "classification":
+        oof_results = np.full((len(X), 2), np.nan)
+        for model, val_idx in zip(scores["estimator"], scores["indices"]["test"]):
+            X_val_fold = X.iloc[val_idx]
+            oof_results[val_idx] = model.predict_proba(X_val_fold)
+    else:
+        oof_results = np.full(len(X), np.nan)
+        for model, val_idx in zip(scores["estimator"], scores["indices"]["test"]):
+            X_val_fold = X.iloc[val_idx]
+            oof_results[val_idx] = model.predict(X_val_fold)
+            
+    return fold_scores, oof_results
+
 
 def build_scorers(metrics: list) -> dict:
-    """
-    {name: scorer} for scikit-learn metric names (`accuracy`, `roc_auc`, ...), plus `fbeta_<beta>`
-    (e.g. `fbeta_2`: recall weighted twice as much as precision).
-    """
+    """Builds dict of scorers for scikit-learn metrics, including custom fbeta."""
     scorers = {}
     for name in metrics:
         if name.startswith("fbeta_"):
@@ -121,21 +127,3 @@ def build_scorers(metrics: list) -> dict:
         else:
             scorers[name] = get_scorer(name)
     return scorers
-
-def corrected_paired_test(scores_a, scores_b, test_train_ratio: float) -> dict:
-    """
-    Corrected paired t-test (Nadeau & Bengio, 2003) for two models scored on the same CV folds.
-    Folds share most of their training rows, so their scores are correlated and the plain
-    t-test is overconfident; the variance of the differences is inflated by `test_train_ratio`
-    (validation rows / training rows per fold: 1 / (k - 1) for k-fold).
-
-    Returns the mean difference (a - b), the folds where a scores higher, t and the two-sided
-    p-value.
-    """
-    diff = np.asarray(scores_a, dtype=float) - np.asarray(scores_b, dtype=float)
-    k = len(diff)
-    se = np.sqrt((1 / k + test_train_ratio) * diff.var(ddof=1))
-    t = float(diff.mean() / se) if se > 0 else 0.0
-    p_value = float(2 * stats.t.sf(abs(t), df=k - 1))
-    return {"mean_diff": float(diff.mean()), "wins": f"{int((diff > 0).sum())}/{k}", "t": t, "p_value": p_value}
-
