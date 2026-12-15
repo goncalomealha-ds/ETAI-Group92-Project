@@ -25,6 +25,5 @@ Thumbs.db
 *.parquet
 *.xlsx
 *.zip
-data/
-datasets/
+
 
