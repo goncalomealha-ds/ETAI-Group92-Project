@@ -275,7 +275,7 @@ To identify which customer segments exhibit the highest prediction errors, we im
 
 ### 1. Environment Setup
 ```bash
-git clone <repository-url>
+git clone https://github.com/goncalomealha-ds/ETAI-Group92-Project.git
 cd <repository-folder>
 
 python -m venv .venv

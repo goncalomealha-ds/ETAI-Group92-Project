@@ -1,0 +1,108 @@
+=== ERROR ANALYSIS BY CUSTOMER PROFILE ===
+Classification error rate (threshold=0.50): 0.2515 (FP=0.1137, FN=0.1379)
+Regression on repeat buyers (n=3601): MAE=1036.74, RMSE=1528.97
+
+[Classification] Error by is_cold_start_customer:
+ is_cold_start_customer    n  pos_rate  error_rate  fp_rate  fn_rate  mean_prob
+                      1  607  0.332784    0.314662 0.003295 0.311367   0.347711
+                      0 5842  0.581821    0.244950 0.125128 0.119822   0.581249
+
+[Classification] Error by is_single_purchase_customer:
+ is_single_purchase_customer    n  pos_rate  error_rate  fp_rate  fn_rate  mean_prob
+                           0 6000   0.57250    0.252500 0.118333 0.134167   0.570131
+                           1  449   0.36971    0.238307 0.051225 0.187082   0.414108
+
+[Classification] Error by customer_maturity_stage:
+customer_maturity_stage    n  pos_rate  error_rate  fp_rate  fn_rate  mean_prob
+            First_Order  607  0.332784    0.314662 0.003295 0.311367   0.347711
+            Established 1485  0.470707    0.288889 0.111785 0.177104   0.480109
+           Early_Repeat 1132  0.393110    0.275618 0.074205 0.201413   0.428616
+         High_Frequency 3225  0.699225    0.213953 0.149147 0.064806   0.681396
+
+[Classification] Error by commercial_region:
+             commercial_region   n  pos_rate  error_rate  fp_rate  fn_rate  mean_prob
+ Region RG9: We Will See Later 118  0.440678    0.389831 0.220339 0.169492   0.504344
+Region RG33: We Will See Later  39  0.358974    0.384615 0.102564 0.282051   0.391892
+Region RG12: We Will See Later  38  0.289474    0.368421 0.263158 0.105263   0.473575
+Region RG20: We Will See Later  49  0.408163    0.367347 0.061224 0.306122   0.411049
+Region RG32: We Will See Later  33  0.272727    0.333333 0.060606 0.272727   0.372964
+Region RG29: We Will See Later 211  0.507109    0.327014 0.137441 0.189573   0.499991
+Region RG31: We Will See Later 162  0.456790    0.314815 0.104938 0.209877   0.460859
+Region RG19: We Will See Later  75  0.666667    0.306667 0.133333 0.173333   0.570729
+Region RG28: We Will See Later 119  0.436975    0.302521 0.075630 0.226891   0.450198
+Region RG25: We Will See Later  30  0.533333    0.300000 0.066667 0.233333   0.481052
+
+[Classification] Error by spend_365d_q:
+        spend_365d_q    n  pos_rate  error_rate  fp_rate  fn_rate  mean_prob
+  (2370.03, 6825.58] 1612  0.609801    0.287841 0.205955 0.081886   0.595358
+   (636.35, 2370.03] 1612  0.454094    0.283499 0.078164 0.205335   0.463460
+    (-0.001, 636.35] 1613  0.328580    0.279603 0.017359 0.262244   0.365573
+(6825.58, 38108.923] 1612  0.841191    0.155087 0.153226 0.001861   0.812803
+
+[Classification] Error by prior_std_purchase_value_q:
+prior_std_purchase_value_q    n  pos_rate  error_rate  fp_rate  fn_rate  mean_prob
+                       NaN 1056  0.348485    0.282197 0.023674 0.258523   0.375943
+       (979.541, 6770.221] 1348  0.693620    0.253709 0.224036 0.029674   0.687610
+         (-0.001, 258.054] 1349  0.502595    0.246108 0.055597 0.190511   0.507640
+        (568.906, 979.541] 1348  0.658754    0.241840 0.148368 0.093472   0.642660
+        (258.054, 568.906] 1348  0.543027    0.240356 0.097181 0.143175   0.542814
+
+[Classification] Error by prior_mean_gap_days_q:
+prior_mean_gap_days_q    n  pos_rate  error_rate  fp_rate  fn_rate  mean_prob
+      (68.364, 114.0] 1349  0.491475    0.297257 0.154188 0.143069   0.504895
+      (114.0, 3199.0] 1347  0.340015    0.293244 0.057164 0.236080   0.394808
+                  NaN 1056  0.348485    0.282197 0.023674 0.258523   0.375943
+     (42.706, 68.364] 1348  0.703264    0.277448 0.221810 0.055638   0.659544
+      (0.999, 42.706] 1349  0.862861    0.114159 0.091920 0.022239   0.821163
+
+[Regression] Error by is_cold_start_customer:
+ is_cold_start_customer    n      y_mean   pred_mean         mae        rmse
+                      0 3399 1909.163239 1913.643851 1050.828690 1536.389558
+                      1  202  840.546535  731.352573  799.669205 1398.218884
+
+[Regression] Error by is_single_purchase_customer:
+ is_single_purchase_customer    n      y_mean   pred_mean         mae        rmse
+                           0 3435 1893.132382 1881.209412 1044.145670 1541.976172
+                           1  166  940.521205 1146.110476  883.491088 1229.314633
+
+[Regression] Error by customer_maturity_stage:
+customer_maturity_stage    n      y_mean   pred_mean         mae        rmse
+         High_Frequency 2255 2321.081030 2264.698685 1172.152278 1686.336269
+            First_Order  202  840.546535  731.352573  799.669205 1398.218884
+            Established  699 1174.914260 1266.313656  800.844584 1195.644644
+           Early_Repeat  445  975.152947 1151.520605  828.703300 1172.184543
+
+[Regression] Error by commercial_region:
+             commercial_region    n      y_mean   pred_mean         mae        rmse
+Region RG24: We Will See Later  218 6007.816934 5521.907728 1867.500331 2425.401411
+ Region RG9: We Will See Later   52 2261.803485 2185.197199 1403.947425 1983.345840
+                         Other   12 1668.457500  888.048256 1507.326095 1937.894268
+Region RG29: We Will See Later  107 1632.645140 1549.613626 1195.169619 1816.293620
+Region RG17: We Will See Later 2112 1802.858957 1784.801273 1137.016903 1643.608495
+Region RG23: We Will See Later  461 1738.407614 1802.922970  789.417866 1054.993722
+Region RG21: We Will See Later    4  117.510000  875.138060  757.628060  899.788654
+Region RG31: We Will See Later   74  633.056486  827.581739  531.467643  882.363907
+Region RG19: We Will See Later   50  739.218800 1205.497330  692.019235  824.533089
+Region RG12: We Will See Later   11 1152.537273 1562.803027  682.988733  798.448776
+
+[Regression] Error by spend_365d_q:
+         spend_365d_q   n      y_mean   pred_mean         mae        rmse
+(10033.08, 38108.923] 900 3893.819022 3736.573435 1689.828321 2231.340883
+   (4464.7, 10033.08] 900 1872.125890 1788.684903 1112.266405 1560.329549
+    (1390.64, 4464.7] 900 1021.055178 1093.617893  734.311605 1015.893152
+    (-0.001, 1390.64] 901  611.249911  771.609390  611.025749  952.381281
+
+[Regression] Error by prior_std_purchase_value_q:
+prior_std_purchase_value_q   n      y_mean   pred_mean         mae        rmse
+      (1076.702, 5158.562] 808 2968.290766 2919.987942 1729.448758 2244.988996
+       (648.462, 1076.702] 808 2683.050150 2519.747309 1263.579482 1778.568806
+                       NaN 368  885.643804  918.444453  837.480163 1324.697302
+        (289.245, 648.462] 808 1080.751498 1112.798498  655.130218  876.064192
+         (-0.001, 289.245] 809 1104.559530 1260.536268  590.105270  804.860592
+
+[Regression] Error by prior_total_spend_q:
+   prior_total_spend_q   n      y_mean   pred_mean         mae        rmse
+(33534.37, 158299.744] 900 3550.482249 3487.546059 1589.748608 2091.421651
+  (11943.96, 33534.37] 900 1945.202540 1809.222668 1115.214032 1654.482833
+   (3219.92, 11943.96] 900 1197.227835 1251.554751  787.436468 1119.717054
+     (-0.001, 3219.92] 901  705.232952  842.083838  654.984129  993.662883

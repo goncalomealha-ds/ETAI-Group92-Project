@@ -1,0 +1,113 @@
+Run: 20261215_193210
+Task: classification
+Model: oblique_random_forest  params={'random_state': 42, 'n_estimators': 100, 'max_depth': 4, 'min_samples_leaf': 25, 'n_jobs': -1}
+Feature selection: enabled=True (min_votes=2)
+============================================================
+
+Tuning on the whole development set (30 Optuna trials, metric: f1)
+Best hyperparameters: {'model__estimator__tree__max_depth': 7, 'model__estimator__tree__min_samples_leaf': 19, 'model__estimator__project__n_components': 5}
+Best mean CV score:   0.755  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean f1  model__estimator__project__n_components  model__estimator__tree__max_depth  model__estimator__tree__min_samples_leaf   std
+    25    0.755                                        5                                  7                                        19 0.017
+    24    0.755                                        5                                  7                                        19 0.017
+    14    0.755                                        6                                  9                                        40 0.018
+    13    0.754                                        6                                  8                                        36 0.019
+    26    0.754                                        5                                  7                                        22 0.015
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.732
+  honest score on the outer folds (validation)    mean = 0.754
+  optimism = -0.021   -> report the honest one
+
+Outer-fold mean metrics (nested CV):
+  roc_auc: 0.7850 ± 0.0085
+  accuracy: 0.7065 ± 0.0152
+  f1: 0.7538 ± 0.0200
+  precision: 0.7130 ± 0.0376
+  recall: 0.8024 ± 0.0428
+
+Out-of-fold classification predictions (threshold 0.5, evaluated on 5370/6449 samples):
+
+        predicted 0  predicted 1
+true 0         1370          981
+true 1          595         2424
+
+              precision    recall  f1-score   support
+
+           0       0.70      0.58      0.63      2351
+           1       0.71      0.80      0.75      3019
+
+    accuracy                           0.71      5370
+   macro avg       0.70      0.69      0.69      5370
+weighted avg       0.71      0.71      0.70      5370
+
+
+Training set classification metrics (threshold=0.50):
+  f1:        0.7698
+  roc_auc:   0.8352
+  accuracy:  0.7485 (error rate: 0.2515)
+  precision: 0.7872
+  recall:    0.7531
+
+Global SHAP explanations (classification) of the final model
+mean |SHAP|: average change in the probability, on 500 training rows.
+                                                  mean_abs_shap
+purchase_count_180d                                      0.0365
+purchase_count_90d                                       0.0240
+purchase_count_365d                                      0.0238
+purchase_frequency_per_year                              0.0221
+prior_total_spend                                        0.0179
+spend_365d                                               0.0178
+Total Desc_ Linha                                        0.0160
+prior_purchase_count                                     0.0145
+spend_90d                                                0.0122
+prior_mean_gap_days                                      0.0120
+days_since_previous_purchase                             0.0118
+prior_std_purchase_value                                 0.0105
+Total Imp_                                               0.0104
+spend_velocity_90d                                       0.0093
+commercial_region_Region RG17: We Will See Later         0.0085
+salesperson_VLOOKUP Master 4                             0.0057
+customer_since_year                                      0.0057
+Plots: results\explain_20261215_185318 (shap_bar.png, shap_beeswarm.png)
+
+
+Local explanations (probability of the positive class)
+
+Row 10006908: probability 0.249
+  SHAP (base 0.597 + contributions = probability):
+    purchase_count_180d            -0.035
+    purchase_frequency_per_year    -0.033
+    prior_mean_gap_days            -0.031
+    purchase_count_90d             -0.031
+    purchase_count_365d            -0.031
+  LIME (local linear model, fidelity R2 0.24):
+    purchase_count_180d <= 1.00    -0.058
+    purchase_count_90d <= 0.00     -0.035
+    purchase_frequency_per_year <= 2.57 -0.034
+    days_since_previous_purchase > 112.00 -0.032
+    prior_mean_gap_days > 103.83   -0.026
+
+Row 10007582: probability 0.988
+  SHAP (base 0.597 + contributions = probability):
+    purchase_count_180d            +0.089
+    purchase_count_90d             +0.062
+    purchase_frequency_per_year    +0.055
+    purchase_count_365d            +0.054
+    prior_purchase_count           +0.035
+  LIME (local linear model, fidelity R2 0.55):
+    purchase_count_180d > 3.00     +0.099
+    purchase_count_365d > 7.00     +0.060
+    purchase_count_90d > 2.00      +0.059
+    purchase_frequency_per_year > 7.69 +0.057
+    prior_total_spend > 21469.14   +0.044
+
+Plots: results\explain_20261215_185318 (person_<id>.png: SHAP and LIME side by side)
+
+
+--- FEATURE SELECTION REPORT ---
+Total features considered: 108
+Features selected (17): ['Total Imp_', 'Total Desc_ Linha', 'days_since_previous_purchase', 'prior_purchase_count', 'prior_total_spend', 'prior_std_purchase_value', 'prior_mean_gap_days', 'purchase_count_90d', 'spend_90d', 'purchase_count_180d', 'purchase_count_365d', 'spend_365d', 'customer_since_year', 'purchase_frequency_per_year', 'spend_velocity_90d', 'salesperson_VLOOKUP Master 4', 'commercial_region_Region RG17: We Will See Later']
+Features dropped (91): ['Total a Pagar', 'Total Bruto', 'Total Liquido', 'Total Portes', 'Total Desc_ Global', 'Custo', 'N_ Detalhes', 'invoice_count_current_purchase', 'customer_tenure_days', 'prior_mean_purchase_value', 'prior_min_purchase_value', 'prior_max_purchase_value', 'prior_std_gap_days', 'purchase_count_30d', 'spend_30d', 'spend_180d', 'is_cold_start_customer', 'is_single_purchase_customer', 'payment_type_Maybe Tomorrow Payment 10', 'payment_type_Maybe Tomorrow Payment 12', 'payment_type_Maybe Tomorrow Payment 2', 'payment_type_Maybe Tomorrow Payment 7', 'payment_type_Maybe Tomorrow Payment 8', 'payment_type_Maybe Tomorrow Payment 9', 'payment_type_Other', 'salesperson_Other', 'salesperson_VLOOKUP Master 1', 'salesperson_VLOOKUP Master 2', 'salesperson_VLOOKUP Master 3', 'salesperson_VLOOKUP Master 6', 'salesperson_VLOOKUP Master 7', 'salesperson_VLOOKUP Master 9', 'transport_method_Maybe Tomorrow Delivery 10', 'transport_method_Maybe Tomorrow Delivery 11', 'transport_method_Maybe Tomorrow Delivery 18', 'transport_method_Maybe Tomorrow Delivery 22', 'transport_method_Maybe Tomorrow Delivery 32', 'transport_method_Maybe Tomorrow Delivery 33', 'transport_method_Maybe Tomorrow Delivery 35', 'transport_method_Maybe Tomorrow Delivery 36', 'transport_method_Maybe Tomorrow Delivery 39', 'transport_method_Maybe Tomorrow Delivery 40', 'transport_method_Maybe Tomorrow Delivery 41', 'transport_method_Maybe Tomorrow Delivery 42', 'transport_method_Maybe Tomorrow Delivery 43', 'transport_method_Maybe Tomorrow Delivery 44', 'transport_method_Maybe Tomorrow Delivery 45', 'transport_method_Maybe Tomorrow Delivery 46', 'transport_method_Maybe Tomorrow Delivery 47', 'transport_method_Maybe Tomorrow Delivery 49', 'transport_method_Maybe Tomorrow Delivery 51', 'transport_method_Maybe Tomorrow Delivery 53', 'transport_method_Maybe Tomorrow Delivery 56', 'transport_method_Maybe Tomorrow Delivery 59', 'transport_method_Maybe Tomorrow Delivery 61', 'transport_method_Maybe Tomorrow Delivery 62', 'transport_method_Maybe Tomorrow Delivery 66', 'transport_method_Maybe Tomorrow Delivery 68', 'transport_method_Maybe Tomorrow Delivery 69', 'transport_method_Maybe Tomorrow Delivery 71', 'transport_method_Maybe Tomorrow Delivery 72', 'transport_method_Maybe Tomorrow Delivery 73', 'transport_method_Maybe Tomorrow Delivery 74', 'transport_method_Maybe Tomorrow Delivery 77', 'transport_method_Maybe Tomorrow Delivery 78', 'transport_method_Maybe Tomorrow Delivery 80', 'transport_method_Other', 'document_series_Ctrl Z Series 1', 'document_series_Ctrl Z Series 2', 'document_series_Ctrl Z Series 3', 'commercial_region_Other', 'commercial_region_Region RG12: We Will See Later', 'commercial_region_Region RG18: We Will See Later', 'commercial_region_Region RG19: We Will See Later', 'commercial_region_Region RG20: We Will See Later', 'commercial_region_Region RG21: We Will See Later', 'commercial_region_Region RG23: We Will See Later', 'commercial_region_Region RG24: We Will See Later', 'commercial_region_Region RG25: We Will See Later', 'commercial_region_Region RG27: We Will See Later', 'commercial_region_Region RG28: We Will See Later', 'commercial_region_Region RG29: We Will See Later', 'commercial_region_Region RG31: We Will See Later', 'commercial_region_Region RG32: We Will See Later', 'commercial_region_Region RG33: We Will See Later', 'commercial_region_Region RG34: We Will See Later', 'commercial_region_Region RG9: We Will See Later', 'customer_maturity_stage_Early_Repeat', 'customer_maturity_stage_Established', 'customer_maturity_stage_First_Order', 'customer_maturity_stage_High_Frequency']

@@ -1,0 +1,42 @@
+Run: 20261215_191329
+Task: regression
+Model: oblique_random_forest  params={'random_state': 42, 'n_estimators': 100, 'max_depth': 5, 'min_samples_leaf': 30}
+Feature selection: enabled=True (min_votes=2)
+============================================================
+
+Tuning on the whole development set (30 Optuna trials, metric: neg_root_mean_squared_error)
+Best hyperparameters: {'model__n_estimators': 139, 'model__estimator__project__n_components': 8, 'model__estimator__tree__max_depth': 5, 'model__estimator__tree__min_samples_leaf': 34, 'model__estimator__tree__max_features': 0.5}
+Best mean CV score:   -1855.428  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean neg_root_mean_squared_error  model__estimator__project__n_components  model__estimator__tree__max_depth model__estimator__tree__max_features  model__estimator__tree__min_samples_leaf  model__n_estimators     std
+    26                         -1855.428                                        8                                  5                                0.500                                        34                  139 155.281
+    23                         -1856.998                                        8                                  5                                0.500                                        35                  107 153.791
+    27                         -1859.743                                        8                                  5                                0.500                                        36                  145 156.523
+    25                         -1861.893                                        8                                  6                                0.500                                        35                   97 149.489
+    29                         -1865.832                                        8                                  5                                0.500                                        44                  165 158.060
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = -1731.779
+  honest score on the outer folds (validation)    mean = -1857.242
+  optimism = +125.463   -> report the honest one
+
+Outer-fold mean metrics (nested CV):
+  neg_root_mean_squared_error: -1857.2421 ± 158.3820
+  neg_mean_absolute_error: -1230.8203 ± 96.5831
+  r2: 0.3970 ± 0.1623
+
+Out-of-fold regression performance (evaluated on 3000/3601 samples):
+  - RMSE: 1862.6369
+  - MAE:  1230.8203
+  - R2:   0.4156
+
+Training set regression metrics:
+  rmse: 1528.9694
+  mae:  1036.7398
+  r2:   0.5697
+
+--- FEATURE SELECTION REPORT ---
+Total features considered: 107
+Features selected (13): ['customer_tenure_days', 'prior_purchase_count', 'prior_total_spend', 'prior_mean_purchase_value', 'prior_std_purchase_value', 'prior_max_purchase_value', 'prior_std_gap_days', 'spend_90d', 'purchase_count_180d', 'spend_365d', 'purchase_frequency_per_year', 'spend_velocity_90d', 'commercial_region_Region RG24: We Will See Later']
+Features dropped (94): ['Total a Pagar', 'Total Bruto', 'Total Liquido', 'Total Imp_', 'Total Portes', 'Total Desc_ Global', 'Total Desc_ Linha', 'Custo', 'N_ Detalhes', 'invoice_count_current_purchase', 'days_since_previous_purchase', 'prior_min_purchase_value', 'prior_mean_gap_days', 'purchase_count_30d', 'spend_30d', 'purchase_count_90d', 'spend_180d', 'purchase_count_365d', 'customer_since_year', 'is_cold_start_customer', 'is_single_purchase_customer', 'payment_type_Maybe Tomorrow Payment 10', 'payment_type_Maybe Tomorrow Payment 12', 'payment_type_Maybe Tomorrow Payment 2', 'payment_type_Maybe Tomorrow Payment 7', 'payment_type_Maybe Tomorrow Payment 8', 'payment_type_Maybe Tomorrow Payment 9', 'payment_type_Other', 'salesperson_Other', 'salesperson_VLOOKUP Master 1', 'salesperson_VLOOKUP Master 2', 'salesperson_VLOOKUP Master 3', 'salesperson_VLOOKUP Master 4', 'salesperson_VLOOKUP Master 7', 'salesperson_VLOOKUP Master 9', 'transport_method_Maybe Tomorrow Delivery 10', 'transport_method_Maybe Tomorrow Delivery 11', 'transport_method_Maybe Tomorrow Delivery 18', 'transport_method_Maybe Tomorrow Delivery 22', 'transport_method_Maybe Tomorrow Delivery 32', 'transport_method_Maybe Tomorrow Delivery 33', 'transport_method_Maybe Tomorrow Delivery 35', 'transport_method_Maybe Tomorrow Delivery 36', 'transport_method_Maybe Tomorrow Delivery 39', 'transport_method_Maybe Tomorrow Delivery 40', 'transport_method_Maybe Tomorrow Delivery 41', 'transport_method_Maybe Tomorrow Delivery 42', 'transport_method_Maybe Tomorrow Delivery 43', 'transport_method_Maybe Tomorrow Delivery 44', 'transport_method_Maybe Tomorrow Delivery 45', 'transport_method_Maybe Tomorrow Delivery 46', 'transport_method_Maybe Tomorrow Delivery 47', 'transport_method_Maybe Tomorrow Delivery 49', 'transport_method_Maybe Tomorrow Delivery 51', 'transport_method_Maybe Tomorrow Delivery 53', 'transport_method_Maybe Tomorrow Delivery 56', 'transport_method_Maybe Tomorrow Delivery 59', 'transport_method_Maybe Tomorrow Delivery 61', 'transport_method_Maybe Tomorrow Delivery 62', 'transport_method_Maybe Tomorrow Delivery 66', 'transport_method_Maybe Tomorrow Delivery 68', 'transport_method_Maybe Tomorrow Delivery 69', 'transport_method_Maybe Tomorrow Delivery 71', 'transport_method_Maybe Tomorrow Delivery 72', 'transport_method_Maybe Tomorrow Delivery 73', 'transport_method_Maybe Tomorrow Delivery 74', 'transport_method_Maybe Tomorrow Delivery 77', 'transport_method_Maybe Tomorrow Delivery 78', 'transport_method_Maybe Tomorrow Delivery 80', 'transport_method_Other', 'document_series_Ctrl Z Series 1', 'document_series_Ctrl Z Series 2', 'document_series_Ctrl Z Series 3', 'commercial_region_Other', 'commercial_region_Region RG12: We Will See Later', 'commercial_region_Region RG17: We Will See Later', 'commercial_region_Region RG18: We Will See Later', 'commercial_region_Region RG19: We Will See Later', 'commercial_region_Region RG20: We Will See Later', 'commercial_region_Region RG21: We Will See Later', 'commercial_region_Region RG23: We Will See Later', 'commercial_region_Region RG25: We Will See Later', 'commercial_region_Region RG27: We Will See Later', 'commercial_region_Region RG28: We Will See Later', 'commercial_region_Region RG29: We Will See Later', 'commercial_region_Region RG31: We Will See Later', 'commercial_region_Region RG32: We Will See Later', 'commercial_region_Region RG33: We Will See Later', 'commercial_region_Region RG34: We Will See Later', 'commercial_region_Region RG9: We Will See Later', 'customer_maturity_stage_Early_Repeat', 'customer_maturity_stage_Established', 'customer_maturity_stage_First_Order', 'customer_maturity_stage_High_Frequency']

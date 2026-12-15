@@ -22,10 +22,9 @@ build/
 Thumbs.db
 
 # Results & Data
-*.csv
 *.parquet
 *.xlsx
 *.zip
 data/
 datasets/
-results/
+
