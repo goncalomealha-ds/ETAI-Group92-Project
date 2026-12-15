@@ -38,15 +38,29 @@ class DataPreparation:
         self.upper_quantile = cfg.get("upper_quantile", 0.99)
         self.ghost_null_threshold = cfg.get("ghost_null_threshold", 24)
 
-        # Sentinel & cleaning target columns 
+        # Sentinel & cleaning target columns
         sentinel_cfg = cfg.get("sentinel_masking", {})
-        self.billion_scale_cols = sentinel_cfg.get("billion_scale_cols", ["spend_365d", "prior_mean_purchase_value"])
-        self.negative_interval_cols = sentinel_cfg.get("negative_interval_cols", ["days_since_previous_purchase", "prior_mean_gap_days"])
+        self.billion_scale_cols = sentinel_cfg.get(
+            "billion_scale_cols", ["spend_365d", "prior_mean_purchase_value"]
+        )
+        self.negative_interval_cols = sentinel_cfg.get(
+            "negative_interval_cols", ["days_since_previous_purchase", "prior_mean_gap_days"]
+        )
 
         # Artifacts fitted strictly on training data
         self.winsor_bounds_: Dict[str, float] = {}
         self.target_cap_: Optional[float] = None
         self.rare_categories_: Dict[str, List[str]] = {}
+        self.known_categories_: Dict[str, List[Any]] = {}
+
+    def _sort_chronologically(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Sort deterministically by customer, purchase date, and tie-breaker ID if present."""
+        sort_cols = [
+            c for c in [self.cust_id_col, self.date_col, self.id_col] if c in df.columns
+        ]
+        if sort_cols:
+            return df.sort_values(by=sort_cols).reset_index(drop=True)
+        return df.reset_index(drop=True)
 
     def drop_unnecessary_columns(self, df: pd.DataFrame) -> pd.DataFrame:
         """Drop uninformative synthetic features and near-zero variance columns specified in config."""
@@ -73,7 +87,7 @@ class DataPreparation:
             if col in df.columns:
                 df.loc[df[col] < 0, col] = np.nan
 
-        # 3. Correct sign inversion in prior_mean_purchase_value 
+        # 3. Correct sign inversion in prior_mean_purchase_value
         if "prior_mean_purchase_value" in df.columns and (df["prior_mean_purchase_value"] < 0).any():
             neg_mean_mask = df["prior_mean_purchase_value"] < 0
             theoretical_mean = np.where(
@@ -89,23 +103,45 @@ class DataPreparation:
             valid_idx = df.loc[neg_mean_mask][match_mean].index
             corrupt_idx = df.loc[neg_mean_mask][~match_mean].index
 
-            df.loc[valid_idx, "prior_mean_purchase_value"] = df.loc[valid_idx, "prior_mean_purchase_value"].abs()
+            df.loc[valid_idx, "prior_mean_purchase_value"] = df.loc[
+                valid_idx, "prior_mean_purchase_value"
+            ].abs()
             df.loc[corrupt_idx, "prior_mean_purchase_value"] = np.nan
 
         return df
 
     def recalibrate_historical_counts_and_metrics(self, df: pd.DataFrame) -> pd.DataFrame:
         """
-        Recalibrate prior_purchase_count and recompute prior_mean_purchase_value.
+        Recalibrate prior_purchase_count, reconstruct missing prior_total_spend causally,
+        and recompute prior_mean_purchase_value without forcing 0.0 when N > 0.
         """
         df = df.copy()
 
         # Ensure datetime format and strict chronological order
         df[self.date_col] = pd.to_datetime(df[self.date_col])
-        df = df.sort_values(by=[self.cust_id_col, self.date_col, self.id_col]).reset_index(drop=True)
+        df = self._sort_chronologically(df)
 
         # Recalculate true cumulative prior purchase count (starts at 0)
         df["prior_purchase_count"] = df.groupby(self.cust_id_col).cumcount().astype(float)
+
+        # Reconstruct missing prior_total_spend causally (only force 0.0 when N == 0)
+        if "prior_total_spend" in df.columns:
+            missing_prior_spend = df["prior_total_spend"].isna()
+            if missing_prior_spend.any():
+                df.loc[
+                    missing_prior_spend & (df["prior_purchase_count"] == 0),
+                    "prior_total_spend",
+                ] = 0.0
+
+                if self.spend_col in df.columns:
+                    calc_prior_spend = (
+                        df.groupby(self.cust_id_col)[self.spend_col]
+                        .transform(lambda s: s.cumsum().shift(1))
+                    )
+                    still_missing = df["prior_total_spend"].isna() & calc_prior_spend.notna()
+                    df.loc[still_missing, "prior_total_spend"] = calc_prior_spend.loc[
+                        still_missing
+                    ]
 
         # Deterministically recompute prior_mean_purchase_value
         df["prior_mean_purchase_value"] = np.where(
@@ -116,19 +152,47 @@ class DataPreparation:
 
         return df
 
+    def impute_tenure_and_since_year(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Impute missing customer_since_year and customer_tenure_days causally from earliest
+        observed customer purchase date.
+        """
+        df = df.copy()
+        df[self.date_col] = pd.to_datetime(df[self.date_col])
+        df = self._sort_chronologically(df)
+
+        if self.cust_id_col in df.columns and self.date_col in df.columns:
+            first_seen_date = df.groupby(self.cust_id_col)[self.date_col].transform("min")
+
+            if "customer_since_year" in df.columns:
+                missing_year = df["customer_since_year"].isna()
+                df.loc[missing_year, "customer_since_year"] = first_seen_date.loc[
+                    missing_year
+                ].dt.year.astype(float)
+
+            if self.tenure_col in df.columns:
+                missing_tenure = df[self.tenure_col].isna()
+                calc_tenure = (df[self.date_col] - first_seen_date).dt.days.astype(float)
+                calc_tenure = np.maximum(calc_tenure, 0.0)
+                df.loc[missing_tenure, self.tenure_col] = calc_tenure.loc[missing_tenure]
+
+        return df
+
     def fix_boundary_anomalies(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Fix logical boundary violations where prior_max exceeds prior_total_spend.
         """
         df = df.copy()
         df[self.date_col] = pd.to_datetime(df[self.date_col])
-        df = df.sort_values(by=[self.cust_id_col, self.date_col, self.id_col]).reset_index(drop=True)
+        df = self._sort_chronologically(df)
 
         # 1. Single purchase (N == 1): max must equal total spend
         single_corrupt = (df["prior_purchase_count"] == 1) & (
             (df["prior_max_purchase_value"] - df["prior_total_spend"]) > self.tol
         )
-        df.loc[single_corrupt, "prior_max_purchase_value"] = df.loc[single_corrupt, "prior_total_spend"]
+        df.loc[single_corrupt, "prior_max_purchase_value"] = df.loc[
+            single_corrupt, "prior_total_spend"
+        ]
 
         # 2. Multi-purchase corruption (N > 1): reconstruct using expanding maximum of order log
         multi_corrupt = (df["prior_purchase_count"] > 1) & (
@@ -164,7 +228,7 @@ class DataPreparation:
         """
         df = df.copy()
         df[self.date_col] = pd.to_datetime(df[self.date_col])
-        df = df.sort_values(by=[self.cust_id_col, self.date_col, self.id_col]).reset_index(drop=True)
+        df = self._sort_chronologically(df)
 
         # 1. Zero-purchase customers (N == 0) -> deterministic 0.0
         zero_min_nan = (df["prior_purchase_count"] == 0) & df["prior_min_purchase_value"].isna()
@@ -175,8 +239,12 @@ class DataPreparation:
         # 2. Single-purchase customers (N = 1) -> min = max = prior_total_spend
         single_min_nan = (df["prior_purchase_count"] == 1) & df["prior_min_purchase_value"].isna()
         single_max_nan = (df["prior_purchase_count"] == 1) & df["prior_max_purchase_value"].isna()
-        df.loc[single_min_nan, "prior_min_purchase_value"] = df.loc[single_min_nan, "prior_total_spend"]
-        df.loc[single_max_nan, "prior_max_purchase_value"] = df.loc[single_max_nan, "prior_total_spend"]
+        df.loc[single_min_nan, "prior_min_purchase_value"] = df.loc[
+            single_min_nan, "prior_total_spend"
+        ]
+        df.loc[single_max_nan, "prior_max_purchase_value"] = df.loc[
+            single_max_nan, "prior_total_spend"
+        ]
 
         # 3. Multi-purchase customers (N > 1) -> reconstruct via expanding min and max
         multi_min_nan = (df["prior_purchase_count"] > 1) & df["prior_min_purchase_value"].isna()
@@ -204,8 +272,12 @@ class DataPreparation:
             # Fallback to prior_mean if orders occurred prior to observed window
             still_min_nan = (df["prior_purchase_count"] > 1) & df["prior_min_purchase_value"].isna()
             still_max_nan = (df["prior_purchase_count"] > 1) & df["prior_max_purchase_value"].isna()
-            df.loc[still_min_nan, "prior_min_purchase_value"] = df.loc[still_min_nan, "prior_mean_purchase_value"]
-            df.loc[still_max_nan, "prior_max_purchase_value"] = df.loc[still_max_nan, "prior_mean_purchase_value"]
+            df.loc[still_min_nan, "prior_min_purchase_value"] = df.loc[
+                still_min_nan, "prior_mean_purchase_value"
+            ]
+            df.loc[still_max_nan, "prior_max_purchase_value"] = df.loc[
+                still_max_nan, "prior_mean_purchase_value"
+            ]
 
         return df
 
@@ -217,28 +289,34 @@ class DataPreparation:
         df = df.copy()
 
         # N == 0: elapsed interval is mathematically undefined
-        df.loc[df["prior_purchase_count"] == 0, "days_since_previous_purchase"] = np.nan
+        if "days_since_previous_purchase" in df.columns:
+            df.loc[df["prior_purchase_count"] == 0, "days_since_previous_purchase"] = np.nan
 
         # N < 2: gap mean is undefined
-        df.loc[df["prior_purchase_count"] < 2, "prior_mean_gap_days"] = np.nan
+        if "prior_mean_gap_days" in df.columns:
+            df.loc[df["prior_purchase_count"] < 2, "prior_mean_gap_days"] = np.nan
 
         # N < 2: spend standard deviation is undefined
-        df.loc[df["prior_purchase_count"] < 2, "prior_std_purchase_value"] = np.nan
+        if "prior_std_purchase_value" in df.columns:
+            df.loc[df["prior_purchase_count"] < 2, "prior_std_purchase_value"] = np.nan
 
         # N < 3: gap standard deviation is undefined
-        df.loc[df["prior_purchase_count"] < 3, "prior_std_gap_days"] = np.nan
+        if "prior_std_gap_days" in df.columns:
+            df.loc[df["prior_purchase_count"] < 3, "prior_std_gap_days"] = np.nan
 
         return df
 
     def impute_intervals_and_rolling(self, df: pd.DataFrame) -> pd.DataFrame:
         """
-        Reconstruct days_since_previous_purchase, prior_mean_gap_days, and spend_365d.
+        Reconstruct days_since_previous_purchase, prior_mean_gap_days,
+        prior_std_purchase_value (N >= 2), prior_std_gap_days (N >= 3),
+        and spend_365d; fill only true NaNs in remaining rolling windows without overwriting.
         """
         df = df.copy()
         df[self.date_col] = pd.to_datetime(df[self.date_col])
 
-        # Sort chronologically by customer to calculate inter-purchase gaps
-        df = df.sort_values(by=[self.cust_id_col, self.date_col, self.id_col]).reset_index(drop=True)
+        # Sort chronologically by customer to calculate inter-purchase gaps and rolling windows
+        df = self._sort_chronologically(df)
 
         df["_calc_gap"] = df.groupby(self.cust_id_col)[self.date_col].diff().dt.days.astype(float)
         df["_calc_mean_gap"] = (
@@ -247,38 +325,110 @@ class DataPreparation:
         )
 
         # Impute missing intervals only when past orders exist (N >= 1 or N >= 2)
-        impute_days = (
-            df["days_since_previous_purchase"].isna()
-            & (df["prior_purchase_count"] >= 1)
-            & df["_calc_gap"].notna()
-        )
-        df.loc[impute_days, "days_since_previous_purchase"] = df.loc[impute_days, "_calc_gap"]
+        if "days_since_previous_purchase" in df.columns:
+            impute_days = (
+                df["days_since_previous_purchase"].isna()
+                & (df["prior_purchase_count"] >= 1)
+                & df["_calc_gap"].notna()
+            )
+            df.loc[impute_days, "days_since_previous_purchase"] = df.loc[impute_days, "_calc_gap"]
 
-        impute_mean_gap = (
-            df["prior_mean_gap_days"].isna()
-            & (df["prior_purchase_count"] >= 2)
-            & df["_calc_mean_gap"].notna()
-        )
-        df.loc[impute_mean_gap, "prior_mean_gap_days"] = df.loc[impute_mean_gap, "_calc_mean_gap"]
+        if "prior_mean_gap_days" in df.columns:
+            impute_mean_gap = (
+                df["prior_mean_gap_days"].isna()
+                & (df["prior_purchase_count"] >= 2)
+                & df["_calc_mean_gap"].notna()
+            )
+            df.loc[impute_mean_gap, "prior_mean_gap_days"] = df.loc[
+                impute_mean_gap, "_calc_mean_gap"
+            ]
 
-        # Reconstruct spend_365d (rolling 365 days, closed='left' excludes current transaction)
-        def get_rolling_365(group):
-            return group.rolling("365D", on=self.date_col, closed="left")[self.spend_col].sum()
+        # Reconstruct prior_std_purchase_value causally when N >= 2 and value is missing
+        if "prior_std_purchase_value" in df.columns and self.spend_col in df.columns:
+            impute_std_spend = (
+                df["prior_std_purchase_value"].isna() & (df["prior_purchase_count"] >= 2)
+            )
+            if impute_std_spend.any():
+                calc_std_spend = (
+                    df.groupby(self.cust_id_col)[self.spend_col]
+                    .transform(lambda s: s.expanding(min_periods=2).std().shift(1))
+                )
+                valid_std_spend = impute_std_spend & calc_std_spend.notna()
+                df.loc[valid_std_spend, "prior_std_purchase_value"] = calc_std_spend.loc[
+                    valid_std_spend
+                ]
 
-        calc_spend_365 = (
-            df.groupby(self.cust_id_col, group_keys=False)
-            .apply(get_rolling_365)
-            .reindex(df.index)
-        )
+        # Reconstruct prior_std_gap_days causally when N >= 3 and value is missing
+        if "prior_std_gap_days" in df.columns:
+            impute_std_gap = (
+                df["prior_std_gap_days"].isna() & (df["prior_purchase_count"] >= 3)
+            )
+            if impute_std_gap.any():
+                calc_std_gap = (
+                    df.groupby(self.cust_id_col)["_calc_gap"]
+                    .transform(lambda s: s.expanding(min_periods=2).std().shift(1))
+                )
+                valid_std_gap = impute_std_gap & calc_std_gap.notna()
+                df.loc[valid_std_gap, "prior_std_gap_days"] = calc_std_gap.loc[valid_std_gap]
 
-        invalid_spend_365 = (
-            df["spend_365d"].isna()
-            | ((df["spend_365d"] - df["prior_total_spend"]) > self.tol)
-            | (df["spend_365d"] < 0)
-        )
-        df.loc[invalid_spend_365, "spend_365d"] = calc_spend_365.loc[invalid_spend_365]
-        df["spend_365d"] = df["spend_365d"].fillna(0.0)
-        df["spend_365d"] = np.minimum(df["spend_365d"], df["prior_total_spend"])
+        # Reconstruct spend_365d as in the 0.80 baseline
+        if "spend_365d" in df.columns and self.spend_col in df.columns:
+            def get_rolling_365(group):
+                return group.rolling("365D", on=self.date_col, closed="left")[self.spend_col].sum()
+
+            calc_spend_365 = (
+                df.groupby(self.cust_id_col, group_keys=False)
+                .apply(get_rolling_365)
+                .reindex(df.index)
+            )
+
+            invalid_spend_365 = (
+                df["spend_365d"].isna()
+                | ((df["spend_365d"] - df["prior_total_spend"]) > self.tol)
+                | (df["spend_365d"] < 0)
+            )
+            df.loc[invalid_spend_365, "spend_365d"] = calc_spend_365.loc[invalid_spend_365]
+            df["spend_365d"] = df["spend_365d"].fillna(0.0)
+            df["spend_365d"] = np.minimum(df["spend_365d"], df["prior_total_spend"])
+
+        # For 30D, 90D, 180D (and purchase_count_365d): fill ONLY true NaNs without overwriting
+        other_windows = [
+            ("30D", "purchase_count_30d", "spend_30d"),
+            ("90D", "purchase_count_90d", "spend_90d"),
+            ("180D", "purchase_count_180d", "spend_180d"),
+            ("365D", "purchase_count_365d", None),
+        ]
+
+        for win_str, count_col, spend_col in other_windows:
+            if count_col and count_col in df.columns and df[count_col].isna().any():
+                def _rolling_count(group, w=win_str):
+                    return group.rolling(w, on=self.date_col, closed="left")[self.spend_col].count()
+
+                calc_count = (
+                    df.groupby(self.cust_id_col, group_keys=False)
+                    .apply(_rolling_count)
+                    .reindex(df.index)
+                    .astype(float)
+                )
+                na_count = df[count_col].isna()
+                df.loc[na_count & (df["prior_purchase_count"] == 0), count_col] = 0.0
+                fill_c = df[count_col].isna() & calc_count.notna()
+                df.loc[fill_c, count_col] = calc_count.loc[fill_c]
+
+            if spend_col and spend_col in df.columns and df[spend_col].isna().any():
+                def _rolling_spend(group, w=win_str):
+                    return group.rolling(w, on=self.date_col, closed="left")[self.spend_col].sum()
+
+                calc_spend = (
+                    df.groupby(self.cust_id_col, group_keys=False)
+                    .apply(_rolling_spend)
+                    .reindex(df.index)
+                    .astype(float)
+                )
+                na_spend = df[spend_col].isna()
+                df.loc[na_spend & (df["prior_purchase_count"] == 0), spend_col] = 0.0
+                fill_s = df[spend_col].isna() & calc_spend.notna()
+                df.loc[fill_s, spend_col] = calc_spend.loc[fill_s]
 
         df.drop(columns=["_calc_gap", "_calc_mean_gap"], inplace=True)
         return df
@@ -293,24 +443,21 @@ class DataPreparation:
                 counts = df_train[col].value_counts(dropna=True)
                 rare_in_train = counts[counts < threshold].index.tolist()
                 explicit_rare = self.fixed_rare_categories.get(col, [])
-                
+
                 all_rare = list(set(rare_in_train + explicit_rare))
                 self.rare_categories_[col] = all_rare
-                
+
                 # Store valid known categories (excluding rare ones)
                 train_categories = df_train[col].dropna().unique().tolist()
-                self.known_categories_[col] = [cat for cat in train_categories if cat not in all_rare]
+                self.known_categories_[col] = [
+                    cat for cat in train_categories if cat not in all_rare
+                ]
 
     def transform_categoricals(self, df: pd.DataFrame) -> pd.DataFrame:
         """Apply rare category grouping, map unseen categories to 'Other', and impute causally."""
         df = df.copy()
         df[self.date_col] = pd.to_datetime(df[self.date_col])
-
-        sort_cols = [
-            c for c in [self.cust_id_col, self.date_col, self.id_col] if c in df.columns
-        ]
-        if sort_cols:
-            df = df.sort_values(by=sort_cols).reset_index(drop=True)
+        df = self._sort_chronologically(df)
 
         # Map training rare categories and unseen test categories to 'Other'
         for col, known_cats in self.known_categories_.items():
@@ -361,9 +508,11 @@ class DataPreparation:
         # Calculate spend_next_90d when repeat_purchase_90d = 1
         needs_forward = df[self.target_reg].isna() & (df[self.target_clf] == 1)
         if needs_forward.any():
-            df_forward = df[[self.cust_id_col, self.date_col, self.spend_col]].sort_values(
-                by=[self.cust_id_col, self.date_col]
-            ).copy()
+            df_forward = (
+                df[[self.cust_id_col, self.date_col, self.spend_col]]
+                .sort_values(by=[self.cust_id_col, self.date_col])
+                .copy()
+            )
 
             def compute_forward_spend(group):
                 dates = group[self.date_col].values
@@ -378,7 +527,9 @@ class DataPreparation:
                 group["_recomputed"] = res
                 return group
 
-            df_forward = df_forward.groupby(self.cust_id_col, group_keys=False).apply(compute_forward_spend)
+            df_forward = df_forward.groupby(self.cust_id_col, group_keys=False).apply(
+                compute_forward_spend
+            )
             recomputed_values = df_forward["_recomputed"].reindex(df.index)
             df.loc[needs_forward, self.target_reg] = recomputed_values.loc[needs_forward]
 
@@ -448,13 +599,14 @@ class DataPreparation:
         """Execute the full data preparation pipeline on the training dataset."""
         df = self.drop_unnecessary_columns(df_train)
         df = self.remove_ghost_records(df)
-        
-        # ENSURE  CHRONOLOGICAL ORDERING IN THE TRAIN 
+
+        # Ensure chronological ordering in train
         df[self.date_col] = pd.to_datetime(df[self.date_col])
-        df = df.sort_values(by=[self.cust_id_col, self.date_col, self.id_col]).reset_index(drop=True)
+        df = self._sort_chronologically(df)
 
         df = self.clean_sentinels_and_negatives(df)
         df = self.recalibrate_historical_counts_and_metrics(df)
+        df = self.impute_tenure_and_since_year(df)
         df = self.fix_boundary_anomalies(df)
         self.fit_winsorization(df)
         df = self.apply_winsorization(df, is_train=True)
@@ -466,27 +618,25 @@ class DataPreparation:
         df = self.transform_categoricals(df)
 
         df = self.process_target_variables(df)
-
-
         df = self.add_engineered_features(df)
         return df
 
     def transform(self, df_test: pd.DataFrame) -> pd.DataFrame:
         """Apply learned preparation and imputation transformations to the test dataset."""
         df = self.drop_unnecessary_columns(df_test)
-        
-        # ENSURE CHRONOLOGICAL ORDERING IN THE TEST 
+
+        # Ensure chronological ordering in test
         df[self.date_col] = pd.to_datetime(df[self.date_col])
-        df = df.sort_values(by=[self.cust_id_col, self.date_col, self.id_col]).reset_index(drop=True)
+        df = self._sort_chronologically(df)
 
         df = self.clean_sentinels_and_negatives(df)
         df = self.recalibrate_historical_counts_and_metrics(df)
+        df = self.impute_tenure_and_since_year(df)
         df = self.fix_boundary_anomalies(df)
         df = self.apply_winsorization(df, is_train=False)
         df = self.impute_min_max_bounds(df)
         df = self.handle_structural_historical_missings(df)
         df = self.impute_intervals_and_rolling(df)
         df = self.transform_categoricals(df)
-        #df = self.apply_winsorization(df, is_train=False)
         df = self.add_engineered_features(df)
         return df

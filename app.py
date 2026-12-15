@@ -26,6 +26,24 @@ st.set_page_config(
 
 UNKNOWN_CAT_LABEL = "(Unknown / NaN)"
 
+# In cold-start mode (new customer without prior purchases), past counts and spend
+# are 0.0, while interval and dispersion metrics remain unknown (NaN).
+COLD_START_ZERO_COLS = {
+    "prior_purchase_count",
+    "prior_total_spend",
+    "prior_mean_purchase_value",
+    "prior_min_purchase_value",
+    "prior_max_purchase_value",
+    "purchase_count_30d",
+    "spend_30d",
+    "purchase_count_90d",
+    "spend_90d",
+    "purchase_count_180d",
+    "spend_180d",
+    "purchase_count_365d",
+    "spend_365d",
+}
+
 
 @st.cache_resource
 def load_project_resources(config_path: str = "config.yaml"):
@@ -273,7 +291,7 @@ def main():
         cold_start_mode = st.checkbox(
             "New / Cold-Start customer (history fields = NaN)",
             value=False,
-            help="Marks customer history & prior frequency/spend fields as unknown (NaN) to simulate a new customer without fabricating prior spend.",
+            help="Sets past purchase counts and spend values to 0.0 while leaving interval and dispersion fields as unknown (NaN).",
         )
 
         threshold = st.slider(
@@ -326,6 +344,7 @@ def main():
             "prior_purchase_count",
             "prior_total_spend",
             "prior_mean_purchase_value",
+            "prior_min_purchase_value",
             "prior_max_purchase_value",
             "prior_mean_gap_days",
             "purchase_count_30d",
@@ -380,13 +399,17 @@ def main():
         with tab_history:
             if cold_start_mode:
                 st.info(
-                    "Cold-start mode active: history fields default to `Unknown (NaN)` so missing prior "
-                    "history is preserved as `NaN` rather than filled with medians or `-1`."
+                    "Cold-start mode active: prior purchase counts and past spend values default to `0.0`, "
+                    "while interval and dispersion fields default to `Unknown (NaN)`."
                 )
             cols = st.columns(3)
             for i, col in enumerate(history_cols):
-                default_val = _safe_default_float(ref_df, col, base_pos_in_ref)
-                default_unknown = True if cold_start_mode else _is_missing_in_row(ref_df, col, base_pos_in_ref)
+                if cold_start_mode and col in COLD_START_ZERO_COLS:
+                    default_val = 0.0
+                    default_unknown = False
+                else:
+                    default_val = _safe_default_float(ref_df, col, base_pos_in_ref)
+                    default_unknown = True if cold_start_mode else _is_missing_in_row(ref_df, col, base_pos_in_ref)
                 with cols[i % 3]:
                     num_val = st.number_input(
                         col,
@@ -436,18 +459,56 @@ def main():
         )
 
     if submitted:
-        new_purchase_df = base_row_raw.copy()
+        sim_row = base_row_raw.copy()
         for col, val in updated_values.items():
-            new_purchase_df[col] = val
+            sim_row[col] = val
 
-        new_purchase_df = _sanitize_simulation_df(
-            new_purchase_df,
+        sim_row = _sanitize_simulation_df(
+            sim_row,
             numeric_features=numeric_features,
             cat_features=cat_features,
         )
+        sim_row["_is_sim_target"] = True
 
-        # Run the fitted preparation step and split task-specific feature matrices
-        clean_new_df = prep.transform(new_purchase_df)
+        # Attach strictly prior transactions (< sim_date) for the same customer when not cold-start
+        hist_rows = pd.DataFrame(columns=sim_row.columns)
+        if (
+            not cold_start_mode
+            and customer_id_col in sim_row.columns
+            and date_col in sim_row.columns
+        ):
+            cust_val = sim_row[customer_id_col].iloc[0]
+            sim_date = pd.to_datetime(sim_row[date_col].iloc[0], errors="coerce")
+            if pd.notna(cust_val) and pd.notna(sim_date):
+                pool_df = pd.concat([df_train_raw, df_test_raw], ignore_index=True)
+                same_cust = pool_df[pool_df[customer_id_col] == cust_val].copy()
+                same_cust[date_col] = pd.to_datetime(same_cust[date_col], errors="coerce")
+                hist_rows = same_cust[same_cust[date_col] < sim_date].copy()
+                if len(hist_rows) > 0:
+                    hist_rows = _sanitize_simulation_df(
+                        hist_rows,
+                        numeric_features=numeric_features,
+                        cat_features=cat_features,
+                    )
+                    hist_rows["_is_sim_target"] = False
+
+        batch_df = (
+            pd.concat([hist_rows, sim_row], ignore_index=True)
+            if len(hist_rows) > 0
+            else sim_row
+        )
+
+        # 1. Run fitted DataPreparation (same as main.py) and extract the simulated target row
+        clean_batch_df = prep.transform(batch_df)
+        if "_is_sim_target" in clean_batch_df.columns:
+            clean_new_df = clean_batch_df[clean_batch_df["_is_sim_target"] == True].copy()
+            if len(clean_new_df) == 0:
+                clean_new_df = clean_batch_df.iloc[[-1]].copy()
+            clean_new_df = clean_new_df.drop(columns=["_is_sim_target"])
+        else:
+            clean_new_df = clean_batch_df.iloc[[-1]].copy()
+
+        # 2. Split task-specific feature matrices (same as main.py)
         X_new_clf, _, _ = split_features_target(
             clean_new_df, prep_cfg, prep_cfg["target_classification"]
         )
@@ -455,7 +516,7 @@ def main():
             clean_new_df, prep_cfg, prep_cfg["target_regression"]
         )
 
-        # Stage 1: Estimate probability of a repeat purchase within 90 days
+        # 3. Run fitted .joblib pipelines (which already embed preprocessing + selection + model)
         if hasattr(clf_model, "predict_proba"):
             proba_repeat = float(clf_model.predict_proba(X_new_clf)[:, 1][0])
         else:
@@ -463,7 +524,6 @@ def main():
 
         will_repeat = int(proba_repeat >= threshold)
 
-        # Stage 2: Estimate conditional 90-day spend and apply the two-stage decision rule
         raw_spend = float(reg_model.predict(X_new_reg)[0])
         conditional_spend = max(0.0, raw_spend)
         final_expected_spend = conditional_spend * will_repeat
