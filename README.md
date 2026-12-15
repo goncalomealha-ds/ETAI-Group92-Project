@@ -287,6 +287,12 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+If Windows PowerShell blocks `.venv\Scripts\activate` due to execution policies, run:
+
+```bash
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+```
+
 ### 2. Run the Training & Evaluation Pipeline (`main.py`)
 
 Runs the full pipeline: data loading, data preparation and preprocessing, cross-validation and/or Optuna tuning, scoreboard logging, final model fitting, and export test predictions:
