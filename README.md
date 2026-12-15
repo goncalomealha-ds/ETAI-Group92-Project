@@ -20,7 +20,7 @@ A two-stage machine learning pipeline and interactive Streamlit application desi
 ### Business Problem
 Accurately anticipating customer retention and short-term revenue enables targeted commercial actions, better inventory planning, and proactive churn prevention. This project models customer behavior in two sequential stages:
 1. **Stage 1 — Classification (`repeat_purchase_90d`):** Predicts the probability that a customer will purchase again within the next 90 days.
-2. **Stage 2 — Regression (`spend_next_90d`):** Estimates the conditional spend over the next 90 days, trained exclusively on repeat buyers (`repeat_purchase_90d == 1`) so structural zeros from non-returning customers do not bias spend estimates or error metrics for active repeat buyers. The final expected spend combines both stages ($\text{Expected Spend} = \hat{y}_{\text{reg}} \times \hat{y}_{\text{clf}}$), ensuring non-repeat predictions yield `0.00 €`.
+2. **Stage 2 — Regression (`spend_next_90d`):** Estimates the conditional spend over the next 90 days, trained exclusively on repeat buyers (`repeat_purchase_90d == 1`) so structural zeros from non-returning customers do not bias spend estimates or error metrics for active repeat buyers. The final expected spend combines both stages (Expected Spend = `y_pred_reg` * `y_pred_clf`), ensuring non-repeat predictions yield `0.00 €`.
 
 
 ### Datasets Used
@@ -39,6 +39,7 @@ Accurately anticipating customer retention and short-term revenue enables target
 ├── app.py                       # Interactive Streamlit app for simulation & LIME explanations
 ├── requirements.txt             # Python dependencies
 ├── data/                        # Raw datasets (train.csv, test.csv, clientes.csv)
+├── images/                      # Explainability plots referenced in documentation (e.g., SHAP & LIME figures)
 ├── models/                      # Saved production models (clf_model.joblib, reg_model.joblib)
 ├── results/                     # Scoreboards (runs.csv, runs_summary.csv), error reports, explainability plots & submission files
 └── src/
@@ -249,7 +250,7 @@ Overall, the results suggest that **purchase frequency, recent order activity, a
 
 ---
 
-## Error Analysis by Customer Profile
+## Error Analysis by Customer Profile (for ObliqueRandomForest)
 
 ### What Was Done (`error_analysis.py`)
 To identify which customer segments exhibit the highest prediction errors, we implemented a standalone diagnostic script (`error_analysis.py`) that loads the fitted models (`models/clf_model.joblib` and `models/reg_model.joblib`), applies the `DataPreparation` pipeline to the training records, and evaluates errors across behavioral, lifecycle, and regional segments:
